@@ -73,7 +73,8 @@ async function openDailyQuiz(button) {
     button.disabled = false;
 
     if (!question) {
-        alert(message);
+        // e.g. "今日已經答過題目了，一天僅限一次機會"
+        showFloatingMessage(message, 3000);
         return;
     }
     showDailyQuizDialog(question);
