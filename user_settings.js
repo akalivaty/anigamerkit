@@ -52,11 +52,6 @@ const SETTINGS_SCHEMA = [
         }
     },
     {
-        key: 'enableSpeedControlShortcut',
-        checkboxId: 'speedControlShortcutCheckbox',
-        label: '啟用速度調整快捷鍵 (Shift + >/<)'
-    },
-    {
         key: 'enableAutoInputPaymentInfo',
         checkboxId: 'autoInputPaymentInfoCheckbox',
         label: '付費自動勾選同意 & 填入發票資訊',

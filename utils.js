@@ -1,7 +1,5 @@
 'use strict';
 
-const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-
 /**
  * Run the callback once the DOM is parsed (or immediately if it already is).
  * @param {Function} callback
@@ -69,21 +67,6 @@ function isEditableTarget(target) {
 
 function hasCommandModifier(event) {
     return Boolean(event.ctrlKey || event.metaKey || event.altKey);
-}
-
-/**
- * Pick the next preset speed above (direction > 0) or below (direction < 0) the current rate.
- * Works even when the current rate is not one of the presets.
- * @param {number} currentRate
- * @param {number} direction
- * @returns {number|null} The next speed, or null when already at the limit
- **/
-function getNextSpeed(currentRate, direction) {
-    const epsilon = 1e-6;
-    if (direction > 0) {
-        return SPEED_STEPS.find((speed) => speed > currentRate + epsilon) ?? null;
-    }
-    return [...SPEED_STEPS].reverse().find((speed) => speed < currentRate - epsilon) ?? null;
 }
 
 function setInputValue(input, value) {
@@ -1562,10 +1545,6 @@ function filterPage(DEFAULT_SETTINGS) {
             document.addEventListener('keydown', toggleDanmukuBox, true);
         }
 
-        if (GM_getValue('enableSpeedControlShortcut', DEFAULT_SETTINGS.enableSpeedControlShortcut)) {
-            document.addEventListener('keydown', modifySpeed);
-        }
-
         if (GM_getValue('enableSkipVideo', DEFAULT_SETTINGS.enableSkipVideo)) {
             const skipDuration = GM_getValue('skipDuration', DEFAULT_SETTINGS.skipDuration);
             const skipHandler = (event) => skipVideo(event, skipDuration);
@@ -1635,27 +1614,6 @@ function showVideoPoster() {
 
     // Show the next episode's poster after an in-page episode switch
     initializeEpisodePoster();
-}
-
-function modifySpeed(event) {
-    if (!event.shiftKey || (event.key !== '>' && event.key !== '<')) {
-        return;
-    }
-    if (hasCommandModifier(event) || isEditableTarget(event.target)) {
-        return;
-    }
-
-    const video = document.querySelector('video');
-    if (!video) {
-        return;
-    }
-
-    const nextSpeed = getNextSpeed(video.playbackRate, event.key === '>' ? 1 : -1);
-    if (nextSpeed === null) {
-        return;
-    }
-    video.playbackRate = nextSpeed;
-    showFloatingMessage(nextSpeed + "X", 500, 'video-bottom-right');
 }
 
 function skipVideo(event, duration) {

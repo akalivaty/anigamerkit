@@ -29,7 +29,6 @@ onDomReady(() => {
         continuousPlayMode: 'off',
         enableCenteredDanmukuBox: true,
         danmukuBoxOpacity: 35,
-        enableSpeedControlShortcut: true,
         enableAutoInputPaymentInfo: true,
         enableSkipVideo: true,
         skipDuration: 89,

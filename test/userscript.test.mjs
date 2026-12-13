@@ -48,13 +48,6 @@ test('URL routing uses pathname and search parameters', async () => {
   }
 });
 
-test('modifySpeed safely ignores shortcuts when video is absent', async () => {
-  const document = { querySelector: () => null };
-  const { modifySpeed } = await loadFunctions('utils.js', ['modifySpeed'], { document });
-
-  assert.doesNotThrow(() => modifySpeed({ shiftKey: true, key: '>' }));
-});
-
 test('sendDanmuku reports failure without required DOM elements', async () => {
   const document = { querySelector: () => null };
   const { sendDanmuku } = await loadFunctions('danmuku.js', ['sendDanmuku'], { document });
@@ -223,7 +216,6 @@ test('settings schema includes every persisted option', async () => {
       'enableFloatingVideo',
       'enableCenteredDanmukuBox',
       'enableSkipVideo',
-      'enableSpeedControlShortcut',
       'enableAutoInputPaymentInfo',
       'enableBangumiSync',
       'enableBangumiComments'
@@ -251,27 +243,6 @@ test('bundled userscript includes the floating video module', async () => {
   const bundled = await readFile(path.join(projectRoot, 'dist', 'anigamer_kits.user.js'), 'utf8');
 
   assert.match(bundled, /function initializeFloatingVideo\(/);
-});
-
-test('getNextSpeed steps from rates that are not presets', async () => {
-  const { getNextSpeed } = await loadFunctions('utils.js', ['getNextSpeed']);
-
-  assert.equal(getNextSpeed(1, 1), 1.25);
-  assert.equal(getNextSpeed(1, -1), 0.75);
-  assert.equal(getNextSpeed(1.1, 1), 1.25);
-  assert.equal(getNextSpeed(1.1, -1), 1);
-  assert.equal(getNextSpeed(2, 1), null);
-  assert.equal(getNextSpeed(0.5, -1), null);
-  assert.equal(getNextSpeed(3, -1), 2);
-});
-
-test('modifySpeed ignores keys typed into text fields', async () => {
-  const video = { playbackRate: 1 };
-  const document = { querySelector: () => video };
-  const { modifySpeed } = await loadFunctions('utils.js', ['modifySpeed'], { document });
-
-  modifySpeed({ shiftKey: true, key: '>', target: { tagName: 'INPUT' } });
-  assert.equal(video.playbackRate, 1);
 });
 
 test('skipVideo needs Shift + 1 and ignores other modifiers and text fields', async () => {
