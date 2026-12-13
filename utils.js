@@ -820,6 +820,7 @@ function injectStyles() {
             display: flex;
             flex-wrap: wrap;
             gap: 6px;
+            padding: 3px;
             max-height: 180px;
             overflow-y: auto;
         }
@@ -843,6 +844,7 @@ function injectStyles() {
         }
 
         .anigamerkit-bgm-ep-cell.is-current {
+            border-color: rgba(255, 193, 7, 0.9);
             box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.9);
         }
 
