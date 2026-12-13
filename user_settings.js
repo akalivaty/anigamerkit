@@ -77,6 +77,11 @@ const SETTINGS_SCHEMA = [
             label: '設定／登入',
             onClick: (DEFAULT_SETTINGS) => openBangumiSettingsDialog(DEFAULT_SETTINGS)
         }
+    },
+    {
+        key: 'enableBangumiComments',
+        checkboxId: 'enableBangumiCommentsCheckbox',
+        label: '留言板右側顯示 Bangumi 單集討論'
     }
 ];
 

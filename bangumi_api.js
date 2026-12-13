@@ -1,6 +1,7 @@
 'use strict';
 
 const BANGUMI_API_BASE = 'https://api.bgm.tv';
+const BANGUMI_PRIVATE_API_BASE = 'https://next.bgm.tv';
 const BANGUMI_TOKEN_PAGE_URL = 'https://next.bgm.tv/demo/access-token';
 const BANGUMI_DATA_URLS = [
     'https://cdn.jsdelivr.net/npm/bangumi-data@0.3/dist/data.json',
@@ -38,6 +39,57 @@ const BANGUMI_EPISODE_TYPE = {
     MAIN: 0,
     SP: 1
 };
+
+// Official allowed episode comment reaction IDs from bangumi/server-private (ALLOWED_COMMON_REACTIONS)
+const BANGUMI_EPISODE_REACTIONS = [
+    { value: 0, bgm: 67, label: 'bgm67' },
+    { value: 79, bgm: 63, label: 'bgm63' },
+    { value: 54, bgm: 38, label: 'bgm38' },
+    { value: 140, bgm: 124, label: 'bgm124' },
+    { value: 62, bgm: 46, label: 'bgm46' },
+    { value: 122, bgm: 106, label: 'bgm106' },
+    { value: 104, bgm: 88, label: 'bgm88' },
+    { value: 80, bgm: 64, label: 'bgm64' },
+    { value: 141, bgm: 125, label: 'bgm125' },
+    { value: 88, bgm: 72, label: 'bgm72' },
+    { value: 85, bgm: 69, label: 'bgm69' },
+    { value: 90, bgm: 74, label: 'bgm74' }
+];
+
+/**
+ * Resolve a Bangumi `(bgmN)` smiley number to its official image URL.
+ * @param {number} bgmNumber
+ * @returns {string|null}
+ **/
+function getBangumiSmileUrl(bgmNumber) {
+    const num = Number(bgmNumber);
+    if (!Number.isInteger(num) || num < 1) {
+        return null;
+    }
+    if (num >= 24 && num <= 125) {
+        const tvIndex = String(num - 23).padStart(2, '0');
+        return `https://bgm.tv/img/smiles/tv/${tvIndex}.gif`;
+    }
+    if (num >= 1 && num <= 23) {
+        const bgmIndex = String(num).padStart(2, '0');
+        return `https://bgm.tv/img/smiles/bgm/${bgmIndex}.png`;
+    }
+    return null;
+}
+
+/**
+ * Resolve a Bangumi reaction `value` ID (from p1 episode comments) to its smiley image URL.
+ * @param {number} reactionValue
+ * @returns {string|null}
+ **/
+function getBangumiReactionSmileUrl(reactionValue) {
+    const val = Number(reactionValue);
+    if (!Number.isInteger(val) || val < 0) {
+        return null;
+    }
+    const bgmNumber = val === 0 ? 67 : val - 16;
+    return getBangumiSmileUrl(bgmNumber);
+}
 
 let bangumiDataIndexPromise = null;
 
@@ -112,15 +164,18 @@ function gmRequestJson({ method = 'GET', url, headers = {}, body = null, timeout
                 const apiMessage = (data && typeof data === 'object')
                     ? (data.description || data.title || data.message || '')
                     : '';
+                const rawCode = (data && typeof data === 'object' && typeof data.code === 'string') ? data.code : '';
                 const code = status === 401
                     ? 'UNAUTHORIZED'
-                    : status === 404
-                        ? 'NOT_FOUND'
-                        : status === 429
-                            ? 'RATE_LIMITED'
-                            : status === 400
-                                ? 'BAD_REQUEST'
-                                : 'HTTP_ERROR';
+                    : status === 403
+                        ? (rawCode === 'MISSING_SCOPE' ? 'MISSING_SCOPE' : 'FORBIDDEN')
+                        : status === 404
+                            ? 'NOT_FOUND'
+                            : status === 429
+                                ? 'RATE_LIMITED'
+                                : status === 400
+                                    ? 'BAD_REQUEST'
+                                    : 'HTTP_ERROR';
                 reject(new BangumiApiError(
                     apiMessage ? `HTTP ${status}: ${apiMessage}` : `HTTP ${status}`,
                     { status, code, data }
@@ -301,6 +356,60 @@ async function bangumiBatchUpdateEpisodeCollections(subjectId, episodeIds, type,
             type
         }
     });
+}
+
+/**
+ * Fetch episode comments (吐槽箱) from Bangumi's next.bgm.tv p1 API.
+ * Works anonymously; optionally attaches a Bearer token when logged in.
+ * @param {number} episodeId
+ * @param {{ token?: string }} [options]
+ * @returns {Promise<Array<Object>>}
+ **/
+async function bangumiGetEpisodeComments(episodeId, { token = '' } = {}) {
+    try {
+        const { data } = await bangumiRequest(
+            `${BANGUMI_PRIVATE_API_BASE}/p1/episodes/${encodeURIComponent(episodeId)}/comments`,
+            { token }
+        );
+        return Array.isArray(data) ? data : [];
+    } catch (error) {
+        if (error instanceof BangumiApiError && error.status === 404) {
+            return [];
+        }
+        throw error;
+    }
+}
+
+/**
+ * Add or change the authenticated user's reaction on an episode comment.
+ * @param {number} commentId
+ * @param {number} value
+ * @param {string} token
+ **/
+async function bangumiLikeEpisodeComment(commentId, value, token) {
+    await bangumiRequest(
+        `${BANGUMI_PRIVATE_API_BASE}/p1/episodes/-/comments/${encodeURIComponent(commentId)}/like`,
+        {
+            method: 'PUT',
+            token,
+            body: { value: Number(value) }
+        }
+    );
+}
+
+/**
+ * Remove the authenticated user's reaction from an episode comment.
+ * @param {number} commentId
+ * @param {string} token
+ **/
+async function bangumiUnlikeEpisodeComment(commentId, token) {
+    await bangumiRequest(
+        `${BANGUMI_PRIVATE_API_BASE}/p1/episodes/-/comments/${encodeURIComponent(commentId)}/like`,
+        {
+            method: 'DELETE',
+            token
+        }
+    );
 }
 
 /**

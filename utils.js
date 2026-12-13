@@ -974,6 +974,548 @@ function injectStyles() {
             gap: 8px;
             margin-top: 12px;
         }
+
+        .anigamerkit-comments-layout {
+            display: grid;
+            grid-template-columns: minmax(0, 680px) minmax(0, 1fr);
+            gap: 24px;
+            align-items: start;
+            box-sizing: border-box;
+        }
+
+        .anigamerkit-comments-left {
+            min-width: 0;
+        }
+
+        .anigamerkit-comments-left > .container-player {
+            max-width: none;
+            margin-left: 0;
+            margin-right: 0;
+            padding-left: 0;
+            padding-right: 0;
+        }
+
+        .anigamerkit-bgm-comments-panel {
+            min-width: 0;
+            color: var(--text-default-color, #222);
+            font-size: 14px;
+            line-height: 1.55;
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark {
+            color: var(--text-default-color, #e6e6e6);
+        }
+
+        .anigamerkit-bgm-comments-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px 12px;
+            min-height: 46px;
+            margin-bottom: 16px;
+        }
+
+        .anigamerkit-bgm-comments-heading-left {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .anigamerkit-bgm-comments-title {
+            font-size: 20px;
+            font-weight: bold;
+            line-height: 1.3;
+        }
+
+        .anigamerkit-bgm-comments-subject-link {
+            color: var(--text-secondary-color, #8c8c8c);
+            font-size: 13px;
+            text-decoration: none;
+            max-width: 340px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .anigamerkit-bgm-comments-subject-link:hover {
+            color: rgb(64, 195, 221);
+            text-decoration: underline;
+        }
+
+        .anigamerkit-bgm-comments-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .anigamerkit-bgm-comments-action {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 5px 10px;
+            border: 1px solid rgba(128, 128, 128, 0.4);
+            border-radius: 5px;
+            background: transparent;
+            color: inherit;
+            font-size: 12px;
+            line-height: 1.2;
+            text-decoration: none;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .anigamerkit-bgm-comments-action:hover:not(:disabled) {
+            border-color: rgb(64, 195, 221);
+            color: rgb(64, 195, 221);
+        }
+
+        .anigamerkit-bgm-comments-action:disabled {
+            opacity: 0.55;
+            cursor: default;
+        }
+
+        .anigamerkit-bgm-comments-action.is-primary {
+            border-color: rgb(64, 195, 221);
+            background-color: rgba(64, 195, 221, 0.16);
+            color: rgb(32, 148, 173);
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-comments-action.is-primary {
+            color: rgb(110, 214, 235);
+        }
+
+        .anigamerkit-bgm-comments-action.is-active {
+            border-color: rgb(64, 195, 221);
+            background-color: rgba(64, 195, 221, 0.22);
+        }
+
+        .anigamerkit-bgm-comments-card {
+            background-color: var(--anime-background-elevated, #ffffff);
+            border-radius: 4px;
+            border: 1px solid var(--seperator-transparent, rgba(128, 128, 128, 0.2));
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-comments-card {
+            background-color: var(--anime-background-elevated, #1e1e1e);
+        }
+
+        .anigamerkit-bgm-comments-subbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 10px 16px;
+            border-bottom: 1px solid var(--seperator-transparent, rgba(128, 128, 128, 0.2));
+        }
+
+        .anigamerkit-bgm-comments-count {
+            font-size: 13px;
+            color: var(--text-secondary-color, #8c8c8c);
+        }
+
+        .anigamerkit-bgm-comments-controls {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .anigamerkit-bgm-comments-select {
+            max-width: 240px;
+            padding: 4px 8px;
+            border: 1px solid rgba(128, 128, 128, 0.35);
+            border-radius: 4px;
+            background-color: var(--anime-background-base, transparent);
+            color: inherit;
+            font-size: 12px;
+            cursor: pointer;
+        }
+
+        .anigamerkit-bgm-comments-matcher {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--seperator-transparent, rgba(128, 128, 128, 0.2));
+            background-color: rgba(128, 128, 128, 0.06);
+        }
+
+        .anigamerkit-bgm-comments-list {
+            padding: 4px 16px 12px;
+        }
+
+        .anigamerkit-bgm-comments-empty {
+            padding: 24px 8px;
+            text-align: center;
+            color: var(--text-secondary-color, #8c8c8c);
+            font-size: 13px;
+        }
+
+        .anigamerkit-bgm-comments-empty.is-error {
+            color: rgb(220, 53, 69);
+        }
+
+        .anigamerkit-bgm-comment-item {
+            padding: 12px 0;
+            border-bottom: 1px solid var(--seperator-transparent, rgba(128, 128, 128, 0.2));
+        }
+
+        .anigamerkit-bgm-comment-item:last-of-type {
+            border-bottom: none;
+        }
+
+        .anigamerkit-bgm-comment-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+        }
+
+        .anigamerkit-bgm-avatar-wrap {
+            flex-shrink: 0;
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            overflow: hidden;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background-color: rgba(128, 128, 128, 0.25);
+            text-decoration: none;
+        }
+
+        .anigamerkit-bgm-avatar-wrap.is-small {
+            width: 28px;
+            height: 28px;
+        }
+
+        .anigamerkit-bgm-avatar {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        .anigamerkit-bgm-avatar-fallback {
+            font-size: 13px;
+            font-weight: bold;
+            color: #fff;
+        }
+
+        .anigamerkit-bgm-comment-body {
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+
+        .anigamerkit-bgm-comment-meta {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 4px;
+        }
+
+        .anigamerkit-bgm-author {
+            font-weight: bold;
+            font-size: 13px;
+            color: inherit;
+            text-decoration: none;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .anigamerkit-bgm-author:hover {
+            color: rgb(64, 195, 221);
+            text-decoration: underline;
+        }
+
+        .anigamerkit-bgm-meta-right {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+
+        .anigamerkit-bgm-time,
+        .anigamerkit-bgm-floor {
+            font-size: 12px;
+            color: var(--text-secondary-color, #8c8c8c);
+            white-space: nowrap;
+        }
+
+        .anigamerkit-bgm-comment-content {
+            word-break: break-word;
+            overflow-wrap: anywhere;
+            font-size: 14px;
+            line-height: 1.6;
+        }
+
+        .anigamerkit-bgm-deleted {
+            color: var(--text-secondary-color, #8c8c8c);
+            font-style: italic;
+            font-size: 13px;
+        }
+
+        .anigamerkit-bgm-comment-link {
+            color: rgb(32, 148, 173);
+            text-decoration: none;
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-comment-link {
+            color: rgb(110, 214, 235);
+        }
+
+        .anigamerkit-bgm-comment-link:hover {
+            text-decoration: underline;
+        }
+
+        .anigamerkit-bgm-comment-img-link {
+            display: inline-block;
+            max-width: 100%;
+            margin: 6px 0;
+        }
+
+        .anigamerkit-bgm-comment-img {
+            display: block;
+            max-width: 100%;
+            max-height: 220px;
+            border-radius: 6px;
+            object-fit: contain;
+        }
+
+        .anigamerkit-bgm-smile {
+            width: 21px;
+            height: 21px;
+            vertical-align: -4px;
+            display: inline-block;
+            margin: 0 1px;
+        }
+
+        .anigamerkit-bgm-quote {
+            margin: 6px 0;
+            padding: 6px 10px;
+            border-left: 3px solid rgba(64, 195, 221, 0.7);
+            background-color: rgba(128, 128, 128, 0.12);
+            border-radius: 0 4px 4px 0;
+            font-size: 13px;
+            color: var(--text-secondary-color, #8c8c8c);
+        }
+
+        .anigamerkit-bgm-code {
+            padding: 1px 5px;
+            border-radius: 3px;
+            background-color: rgba(128, 128, 128, 0.2);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 12px;
+        }
+
+        .anigamerkit-bgm-mask {
+            display: inline;
+            padding: 0 4px;
+            border-radius: 3px;
+            background-color: #444;
+            color: transparent;
+            cursor: pointer;
+            user-select: none;
+            transition: background-color 0.15s, color 0.15s;
+        }
+
+        .anigamerkit-bgm-mask a,
+        .anigamerkit-bgm-mask img {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .anigamerkit-bgm-mask.is-revealed {
+            background-color: rgba(128, 128, 128, 0.22);
+            color: inherit;
+            user-select: text;
+        }
+
+        .anigamerkit-bgm-mask.is-revealed a,
+        .anigamerkit-bgm-mask.is-revealed img {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .anigamerkit-bgm-reactions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            margin-top: 8px;
+        }
+
+        .anigamerkit-bgm-reaction-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 8px;
+            border: 1px solid rgba(128, 128, 128, 0.32);
+            border-radius: 999px;
+            background-color: rgba(128, 128, 128, 0.08);
+            color: inherit;
+            font-size: 12px;
+            line-height: 1.4;
+            cursor: pointer;
+        }
+
+        .anigamerkit-bgm-reaction-pill:hover:not(:disabled) {
+            border-color: rgb(64, 195, 221);
+        }
+
+        .anigamerkit-bgm-reaction-pill.is-mine {
+            border-color: rgb(64, 195, 221);
+            background-color: rgba(64, 195, 221, 0.2);
+            color: rgb(32, 148, 173);
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-reaction-pill.is-mine {
+            color: rgb(110, 214, 235);
+        }
+
+        .anigamerkit-bgm-reaction-pill:disabled,
+        .anigamerkit-bgm-reaction-add:disabled {
+            opacity: 0.55;
+            cursor: default;
+        }
+
+        .anigamerkit-bgm-reaction-img {
+            width: 18px;
+            height: 18px;
+            display: block;
+        }
+
+        .anigamerkit-bgm-reaction-add-wrap {
+            position: relative;
+            display: inline-flex;
+        }
+
+        .anigamerkit-bgm-reaction-add {
+            width: 24px;
+            height: 24px;
+            padding: 0;
+            border: 1px dashed rgba(128, 128, 128, 0.45);
+            border-radius: 999px;
+            background: transparent;
+            color: var(--text-secondary-color, #8c8c8c);
+            font-size: 14px;
+            line-height: 1;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .anigamerkit-bgm-reaction-add:hover:not(:disabled) {
+            border-color: rgb(64, 195, 221);
+            color: rgb(64, 195, 221);
+        }
+
+        .anigamerkit-bgm-reaction-picker {
+            position: absolute;
+            bottom: calc(100% + 6px);
+            left: 0;
+            z-index: 40;
+            display: grid;
+            grid-template-columns: repeat(6, 30px);
+            gap: 4px;
+            padding: 6px;
+            border: 1px solid rgba(128, 128, 128, 0.35);
+            border-radius: 8px;
+            background-color: var(--anime-background-elevated, #2a2a2a);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+        }
+
+        .anigamerkit-bgm-reaction-option {
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            background: transparent;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .anigamerkit-bgm-reaction-option:hover {
+            background-color: rgba(64, 195, 221, 0.2);
+            border-color: rgba(64, 195, 221, 0.7);
+        }
+
+        .anigamerkit-bgm-reaction-option.is-mine {
+            background-color: rgba(64, 195, 221, 0.26);
+            border-color: rgb(64, 195, 221);
+        }
+
+        .anigamerkit-bgm-reaction-option img {
+            width: 21px;
+            height: 21px;
+            display: block;
+        }
+
+        .anigamerkit-bgm-replies {
+            margin-top: 8px;
+            margin-left: 48px;
+            padding-left: 12px;
+            border-left: 2px solid var(--seperator-transparent, rgba(128, 128, 128, 0.25));
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .anigamerkit-bgm-reply-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+        }
+
+        .anigamerkit-bgm-replies-toggle,
+        .anigamerkit-bgm-comments-more {
+            padding: 6px 10px;
+            border: none;
+            border-radius: 4px;
+            background: transparent;
+            color: rgb(32, 148, 173);
+            font-size: 13px;
+            font-weight: bold;
+            cursor: pointer;
+            text-align: left;
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-replies-toggle,
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-comments-more {
+            color: rgb(110, 214, 235);
+        }
+
+        .anigamerkit-bgm-comments-more {
+            display: block;
+            width: 100%;
+            text-align: center;
+            margin-top: 8px;
+            border: 1px solid rgba(128, 128, 128, 0.25);
+        }
+
+        .anigamerkit-bgm-comments-more:hover,
+        .anigamerkit-bgm-replies-toggle:hover {
+            background-color: rgba(64, 195, 221, 0.12);
+        }
+
+        @media (max-width: 1080px) {
+            .anigamerkit-comments-layout {
+                grid-template-columns: minmax(0, 1fr);
+                gap: 20px;
+            }
+        }
     `;
     const style = document.createElement('style');
     style.textContent = css;
@@ -998,6 +1540,9 @@ function filterPage(DEFAULT_SETTINGS) {
         initializePlayerToolbar(DEFAULT_SETTINGS);
         if (typeof initializeBangumiSync === 'function') {
             initializeBangumiSync(DEFAULT_SETTINGS);
+        }
+        if (typeof initializeBangumiComments === 'function') {
+            initializeBangumiComments(DEFAULT_SETTINGS);
         }
 
         if (GM_getValue('showVideoPoster', DEFAULT_SETTINGS.showVideoPoster)) {

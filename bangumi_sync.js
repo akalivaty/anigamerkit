@@ -26,6 +26,7 @@ const BANGUMI_MIN_VIDEO_DURATION = 30;
 const BANGUMI_MIN_WATCHED_SECONDS_FOR_REMAINING = 30;
 const BANGUMI_TIMEUPDATE_THROTTLE_MS = 2000;
 const BANGUMI_CONFIG_CHANGED_EVENT = 'anigamerkit:bangumi-config-changed';
+const BANGUMI_MAPPING_CHANGED_EVENT = 'anigamerkit:bangumi-mapping-changed';
 
 let activeBangumiController = null;
 
@@ -435,6 +436,52 @@ function readCurrentAnimeContext() {
     };
 }
 
+/**
+ * Resolve the Bangumi subject ID and episode offset for an AniGamer video context.
+ * Checks saved manual/cached mappings, bangumi-data index, then Bangumi subject search.
+ * Works both with and without an access token.
+ * @param {Object} context
+ * @param {{ token?: string }} [config]
+ * @returns {Promise<{ subjectId: number|null, offset: number, source: string }>}
+ **/
+async function resolveBangumiSubjectForContext(context, config = {}) {
+    const mappings = getBangumiSubjectMappings();
+    const saved = context?.animeKey ? mappings[context.animeKey] : null;
+    if (saved?.subjectId) {
+        return { subjectId: Number(saved.subjectId), offset: Number(saved.offset || 0), source: 'cache' };
+    }
+
+    const dataIndex = await loadBangumiDataIndex();
+    if (dataIndex) {
+        if (context?.acgSn && dataIndex.byGamerId?.[context.acgSn]) {
+            return { subjectId: Number(dataIndex.byGamerId[context.acgSn]), offset: 0, source: 'bangumi-data-id' };
+        }
+        const normalized = normalizeAnimeTitle(context?.title);
+        if (normalized && dataIndex.byTitle?.[normalized]) {
+            return { subjectId: Number(dataIndex.byTitle[normalized]), offset: 0, source: 'bangumi-data-title' };
+        }
+    }
+
+    if (context?.title) {
+        const token = config?.tokenInvalid ? '' : (config?.token || '');
+        const results = await bangumiSearchSubjects(context.title, { token, limit: 8 });
+        const best = pickBestSearchSubject(results, context.title);
+        if (best?.id) {
+            if (context.animeKey) {
+                saveBangumiSubjectMapping(context.animeKey, {
+                    subjectId: Number(best.id),
+                    offset: 0,
+                    title: best.name_cn || best.name || context.title,
+                    manual: false
+                });
+            }
+            return { subjectId: Number(best.id), offset: 0, source: 'search' };
+        }
+    }
+
+    return { subjectId: null, offset: 0, source: 'none' };
+}
+
 function createBangumiSyncController() {
     const state = {
         context: null,
@@ -468,40 +515,7 @@ function createBangumiSyncController() {
     };
 
     async function resolveSubjectId(context, config) {
-        const mappings = getBangumiSubjectMappings();
-        const saved = context.animeKey ? mappings[context.animeKey] : null;
-        if (saved?.subjectId) {
-            return { subjectId: Number(saved.subjectId), offset: Number(saved.offset || 0), source: 'cache' };
-        }
-
-        const dataIndex = await loadBangumiDataIndex();
-        if (dataIndex) {
-            if (context.acgSn && dataIndex.byGamerId?.[context.acgSn]) {
-                return { subjectId: Number(dataIndex.byGamerId[context.acgSn]), offset: 0, source: 'bangumi-data-id' };
-            }
-            const normalized = normalizeAnimeTitle(context.title);
-            if (normalized && dataIndex.byTitle?.[normalized]) {
-                return { subjectId: Number(dataIndex.byTitle[normalized]), offset: 0, source: 'bangumi-data-title' };
-            }
-        }
-
-        if (context.title) {
-            const results = await bangumiSearchSubjects(context.title, { token: config.token, limit: 8 });
-            const best = pickBestSearchSubject(results, context.title);
-            if (best?.id) {
-                if (context.animeKey) {
-                    saveBangumiSubjectMapping(context.animeKey, {
-                        subjectId: Number(best.id),
-                        offset: 0,
-                        title: best.name_cn || best.name || context.title,
-                        manual: false
-                    });
-                }
-                return { subjectId: Number(best.id), offset: 0, source: 'search' };
-            }
-        }
-
-        return { subjectId: null, offset: 0, source: 'none' };
+        return resolveBangumiSubjectForContext(context, config);
     }
 
     async function loadSubjectBundle(subjectId, config, { forceReload = false } = {}) {
@@ -880,6 +894,7 @@ function createBangumiSyncController() {
         state.offset = safeOffset;
         state.matchedEpisode = matchBangumiEpisode(bundle.episodes, context, safeOffset);
         notify();
+        window.dispatchEvent(new CustomEvent(BANGUMI_MAPPING_CHANGED_EVENT, { detail: { source: 'sync' } }));
     }
 
     async function clearManualSubject() {
@@ -889,6 +904,7 @@ function createBangumiSyncController() {
         }
         state.subjectCache.clear();
         await refreshCurrentEpisode({ forceReloadSubject: true });
+        window.dispatchEvent(new CustomEvent(BANGUMI_MAPPING_CHANGED_EVENT, { detail: { source: 'sync' } }));
     }
 
     async function handlePlaybackProgress(video, { forceEnded = false } = {}) {
@@ -984,6 +1000,13 @@ function createBangumiSyncController() {
 
         window.addEventListener('popstate', checkEpisodeChange);
         window.addEventListener(BANGUMI_CONFIG_CHANGED_EVENT, () => {
+            state.subjectCache.clear();
+            refreshCurrentEpisode({ forceReloadSubject: true });
+        });
+        window.addEventListener(BANGUMI_MAPPING_CHANGED_EVENT, (event) => {
+            if (event?.detail?.source === 'sync') {
+                return;
+            }
             state.subjectCache.clear();
             refreshCurrentEpisode({ forceReloadSubject: true });
         });

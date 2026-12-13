@@ -14,6 +14,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      bahamut.com.tw
 // @connect      api.bgm.tv
+// @connect      next.bgm.tv
 // @connect      cdn.jsdelivr.net
 // @connect      unpkg.com
 // ==/UserScript==
@@ -34,6 +35,7 @@ onDomReady(() => {
         skipDuration: 89,
         phoneBarcode: "",
         enableBangumiSync: false,
+        enableBangumiComments: false,
     };
 
     injectStyles();

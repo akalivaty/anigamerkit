@@ -225,7 +225,8 @@ test('settings schema includes every persisted option', async () => {
       'enableSkipVideo',
       'enableSpeedControlShortcut',
       'enableAutoInputPaymentInfo',
-      'enableBangumiSync'
+      'enableBangumiSync',
+      'enableBangumiComments'
     ]
   );
 });
@@ -1076,10 +1077,14 @@ test('bundled userscript includes Bangumi modules and @connect directives', asyn
   const bundled = await readFile(path.join(projectRoot, 'dist', 'anigamer_kits.user.js'), 'utf8');
 
   assert.match(bundled, /^\/\/\s+@connect\s+api\.bgm\.tv$/m);
+  assert.match(bundled, /^\/\/\s+@connect\s+next\.bgm\.tv$/m);
   assert.match(bundled, /^\/\/\s+@connect\s+cdn\.jsdelivr\.net$/m);
   assert.match(bundled, /^\/\/\s+@connect\s+unpkg\.com$/m);
   assert.match(bundled, /function bangumiGetMe\(/);
+  assert.match(bundled, /function bangumiGetEpisodeComments\(/);
+  assert.match(bundled, /function bangumiLikeEpisodeComment\(/);
   assert.match(bundled, /function initializeBangumiSync\(/);
+  assert.match(bundled, /function initializeBangumiComments\(/);
   assert.match(bundled, /function openBangumiSettingsDialog\(/);
 });
 
@@ -1100,4 +1105,227 @@ test('getBangumiSubjectThumbUrl picks preferred size, upgrades http, and rejects
   assert.equal(getBangumiSubjectThumbUrl({ image: 'https://lain.bgm.tv/pic/cover/c/fallback.jpg' }), 'https://lain.bgm.tv/pic/cover/c/fallback.jpg');
   assert.equal(getBangumiSubjectThumbUrl({ images: { small: 'javascript:alert(1)' } }), null);
   assert.equal(getBangumiSubjectThumbUrl(null), null);
+});
+
+test('getBangumiSmileUrl and getBangumiReactionSmileUrl resolve official Bangumi smileys', async () => {
+  const { getBangumiSmileUrl, getBangumiReactionSmileUrl, BANGUMI_EPISODE_REACTIONS } = await loadFunctions(
+    'bangumi_api.js',
+    ['getBangumiSmileUrl', 'getBangumiReactionSmileUrl', 'BANGUMI_EPISODE_REACTIONS']
+  );
+
+  assert.equal(getBangumiSmileUrl(38), 'https://bgm.tv/img/smiles/tv/15.gif');
+  assert.equal(getBangumiSmileUrl(24), 'https://bgm.tv/img/smiles/tv/01.gif');
+  assert.equal(getBangumiSmileUrl(124), 'https://bgm.tv/img/smiles/tv/101.gif');
+  assert.equal(getBangumiSmileUrl(125), 'https://bgm.tv/img/smiles/tv/102.gif');
+  assert.equal(getBangumiSmileUrl(1), 'https://bgm.tv/img/smiles/bgm/01.png');
+  assert.equal(getBangumiSmileUrl(0), null);
+  assert.equal(getBangumiSmileUrl(999), null);
+
+  assert.equal(getBangumiReactionSmileUrl(0), 'https://bgm.tv/img/smiles/tv/44.gif');
+  assert.equal(getBangumiReactionSmileUrl(54), 'https://bgm.tv/img/smiles/tv/15.gif');
+  assert.equal(getBangumiReactionSmileUrl(140), 'https://bgm.tv/img/smiles/tv/101.gif');
+  assert.equal(BANGUMI_EPISODE_REACTIONS.length, 12);
+  for (const item of BANGUMI_EPISODE_REACTIONS) {
+    assert.ok(getBangumiReactionSmileUrl(item.value), `expected smile URL for reaction ${item.value}`);
+  }
+});
+
+test('Bangumi episode comment API helpers hit next.bgm.tv p1 endpoints and handle errors', async () => {
+  const calls = [];
+  const GM_xmlhttpRequest = (req) => {
+    calls.push(req);
+    if (req.url.includes('/episodes/999/comments')) {
+      req.onload({ status: 404, responseText: '{"message":"not found"}' });
+      return;
+    }
+    if (req.url.includes('/comments/77/like') && req.method === 'PUT') {
+      req.onload({ status: 403, responseText: '{"code":"MISSING_SCOPE","message":"missing write:topic"}' });
+      return;
+    }
+    req.onload({
+      status: 200,
+      responseText: req.method === 'GET' ? JSON.stringify([{ id: 1, content: 'hi' }]) : '{}'
+    });
+  };
+
+  const {
+    bangumiGetEpisodeComments,
+    bangumiLikeEpisodeComment,
+    bangumiUnlikeEpisodeComment
+  } = await loadFunctions(
+    'bangumi_api.js',
+    ['bangumiGetEpisodeComments', 'bangumiLikeEpisodeComment', 'bangumiUnlikeEpisodeComment'],
+    { GM_xmlhttpRequest }
+  );
+
+  const list = await bangumiGetEpisodeComments(1227087);
+  assert.equal(list.length, 1);
+  assert.equal(calls[0].url, 'https://next.bgm.tv/p1/episodes/1227087/comments');
+  assert.equal(calls[0].headers.Authorization, undefined);
+
+  const missing = await bangumiGetEpisodeComments(999);
+  assert.deepEqual(Array.from(missing), []);
+
+  await bangumiLikeEpisodeComment(42, 54, 'secret-token');
+  assert.equal(calls[2].method, 'PUT');
+  assert.equal(calls[2].url, 'https://next.bgm.tv/p1/episodes/-/comments/42/like');
+  assert.equal(calls[2].headers.Authorization, 'Bearer secret-token');
+  assert.equal(calls[2].data, JSON.stringify({ value: 54 }));
+
+  await bangumiUnlikeEpisodeComment(42, 'secret-token');
+  assert.equal(calls[3].method, 'DELETE');
+  assert.equal(calls[3].url, 'https://next.bgm.tv/p1/episodes/-/comments/42/like');
+
+  await assert.rejects(
+    () => bangumiLikeEpisodeComment(77, 54, 'limited-token'),
+    (error) => error.status === 403 && error.code === 'MISSING_SCOPE'
+  );
+});
+
+test('parseBangumiBbcode parses nested tags, smiles, safe URLs, and rejects unsafe schemes', async () => {
+  const { parseBangumiBbcode, toSafeBangumiHttpUrl } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_comments.js'],
+    ['parseBangumiBbcode', 'toSafeBangumiHttpUrl']
+  );
+
+  assert.equal(toSafeBangumiHttpUrl('https://bgm.tv/ep/1'), 'https://bgm.tv/ep/1');
+  assert.equal(toSafeBangumiHttpUrl('javascript:alert(1)'), null);
+  assert.equal(toSafeBangumiHttpUrl('data:text/html,hi'), null);
+
+  const ast = parseBangumiBbcode('[quote][b]A[/b] 說: 測試[/quote]\r\n[mask]劇透(bgm38)[/mask] https://bgm.tv/ep/123。');
+  assert.equal(ast[0].type, 'quote');
+  assert.equal(ast[0].children[0].type, 'b');
+  const maskNode = ast.find((n) => n.type === 'mask');
+  assert.ok(maskNode);
+  assert.equal(maskNode.children[1].type, 'smile');
+  assert.equal(maskNode.children[1].num, 38);
+  const urlNode = ast.find((n) => n.type === 'url');
+  assert.equal(urlNode.attr, 'https://bgm.tv/ep/123');
+
+  // Unclosed tag should not drop text
+  const unclosed = parseBangumiBbcode('前[b]沒關的粗體');
+  assert.equal(unclosed.map((n) => n.value).join(''), '前[b]沒關的粗體');
+});
+
+test('filterVisibleBangumiComments, sortBangumiComments, and applyLocalReactionChange work accurately', async () => {
+  const {
+    filterVisibleBangumiComments,
+    sortBangumiComments,
+    applyLocalReactionChange
+  } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_comments.js'],
+    ['filterVisibleBangumiComments', 'sortBangumiComments', 'applyLocalReactionChange']
+  );
+
+  const visible = filterVisibleBangumiComments([
+    { id: 1, state: 0, createdAt: 100, reactions: [{ value: 54, users: [{ id: 10 }] }], replies: [] },
+    { id: 2, state: 5, createdAt: 110, reactions: [], replies: [] },
+    { id: 3, state: 5, createdAt: 120, reactions: [], replies: [{ id: 31, state: 0, content: '還在' }] },
+    { id: 4, state: 0, createdAt: 200, reactions: [{ value: 80, users: [{ id: 10 }, { id: 11 }] }], replies: [] }
+  ]);
+  assert.deepEqual(Array.from(visible, (c) => c.id), [1, 3, 4]);
+  assert.equal(visible[1].isDeletedPlaceholder, true);
+  assert.equal(visible[2].floor, 4);
+
+  assert.deepEqual(Array.from(sortBangumiComments(visible, 'popular'), (c) => c.id), [4, 1, 3]);
+  assert.deepEqual(Array.from(sortBangumiComments(visible, 'newest'), (c) => c.id), [4, 3, 1]);
+  assert.deepEqual(Array.from(sortBangumiComments(visible, 'oldest'), (c) => c.id), [1, 3, 4]);
+
+  const me = { id: 99, username: 'yuva', nickname: 'Yuva' };
+  let reactions = [{ value: 54, users: [{ id: 10, username: 'a', nickname: 'A' }] }];
+
+  // Add reaction
+  reactions = applyLocalReactionChange(reactions, { user: me, value: 54, remove: false });
+  assert.equal(reactions.length, 1);
+  assert.equal(reactions[0].users.length, 2);
+
+  // Switch reaction to another emoji (removes from 54, adds to 80)
+  reactions = applyLocalReactionChange(reactions, { user: me, value: 80, remove: false });
+  assert.equal(reactions.length, 2);
+  assert.equal(reactions.find((r) => r.value === 54).users.length, 1);
+  assert.equal(reactions.find((r) => r.value === 80).users.length, 1);
+
+  // Remove active reaction (drops empty bucket 80)
+  reactions = applyLocalReactionChange(reactions, { user: me, value: 80, remove: true });
+  assert.equal(reactions.length, 1);
+  assert.equal(reactions[0].value, 54);
+});
+
+test('mountBangumiCommentsLayout wraps commend-title and #w-post-box side-by-side idempotently', async () => {
+  const createEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      children: [],
+      parentNode: null,
+      attributes: {},
+      setAttribute(k, v) { this.attributes[k] = v; },
+      appendChild(child) {
+        if (child.parentNode) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx >= 0) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      append(...nodes) {
+        nodes.forEach((n) => this.appendChild(n));
+      },
+      insertBefore(newNode, refNode) {
+        const idx = this.children.indexOf(refNode);
+        newNode.parentNode = this;
+        if (idx >= 0) {
+          this.children.splice(idx, 0, newNode);
+        } else {
+          this.children.push(newNode);
+        }
+        return newNode;
+      }
+    };
+    return el;
+  };
+
+  const root = createEl('body');
+  const commendTitle = createEl('div');
+  const postBox = createEl('div');
+  postBox.id = 'w-post-box';
+  root.append(commendTitle, postBox);
+
+  const byId = new Map([['w-post-box', postBox]]);
+  const fakeDoc = {
+    createElement(tag) {
+      const el = createEl(tag);
+      const proxy = new Proxy(el, {
+        set(target, prop, value) {
+          target[prop] = value;
+          if (prop === 'id' && value) byId.set(value, proxy);
+          return true;
+        }
+      });
+      return proxy;
+    },
+    getElementById: (id) => byId.get(id) || null
+  };
+
+  const { mountBangumiCommentsLayout } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_comments.js'],
+    ['mountBangumiCommentsLayout']
+  );
+
+  const panel = mountBangumiCommentsLayout(commendTitle, postBox, fakeDoc);
+  assert.ok(panel);
+  assert.equal(panel.id, 'anigamerkit-bgm-comments-panel');
+  assert.equal(root.children.length, 1);
+  const layout = root.children[0];
+  assert.equal(layout.className, 'container-player anigamerkit-comments-layout');
+  assert.equal(layout.children.length, 2);
+  assert.deepEqual(Array.from(layout.children[0].children), [commendTitle, postBox]);
+  assert.equal(layout.children[1], panel);
+
+  // Calling again returns existing panel without duplicating layout
+  const panelAgain = mountBangumiCommentsLayout(commendTitle, postBox, fakeDoc);
+  assert.equal(panelAgain, panel);
+  assert.equal(root.children.length, 1);
 });
