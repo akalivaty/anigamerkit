@@ -759,15 +759,6 @@ function createBangumiSyncController() {
                 });
             }
 
-            if (showToast) {
-                const epSort = episodeItem.episode.sort ?? context.episodeLabel;
-                const actionText = nextType === BANGUMI_EPISODE_COLLECTION_TYPE.DONE
-                    ? '看過'
-                    : nextType === BANGUMI_EPISODE_COLLECTION_TYPE.DROPPED
-                        ? '拋棄'
-                        : '未看';
-                showFloatingMessage(`Bangumi：已將《${subjectName}》#${epSort} 標記為${actionText}`, 2600);
-            }
             notify();
             return true;
         } catch (error) {
@@ -829,8 +820,6 @@ function createBangumiSyncController() {
                 state.syncedSns.add(state.context.sn);
             }
             await maybeAutoCompleteSubject(config);
-            const subjectName = subject.name_cn || subject.name;
-            showFloatingMessage(`Bangumi：已將《${subjectName}》共 ${ids.length} 集標記為看過`, 2600);
             notify();
             return true;
         } catch (error) {
@@ -949,7 +938,7 @@ function createBangumiSyncController() {
             }
             await markEpisodeStatus(state.matchedEpisode, BANGUMI_EPISODE_COLLECTION_TYPE.DONE, {
                 isAuto: true,
-                showToast: true
+                showToast: false
             });
         } finally {
             if (state.syncingSn === sn) {
