@@ -848,17 +848,66 @@ function injectStyles() {
             box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.9);
         }
 
+        .anigamerkit-bgm-subject-header {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+        }
+
+        .anigamerkit-bgm-subject-info,
+        .anigamerkit-bgm-search-info {
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+
+        .anigamerkit-bgm-thumb,
+        .anigamerkit-bgm-thumb-placeholder {
+            flex-shrink: 0;
+            border-radius: 5px;
+            background-color: rgba(128, 128, 128, 0.2);
+        }
+
+        .anigamerkit-bgm-thumb {
+            display: block;
+            object-fit: cover;
+        }
+
+        .anigamerkit-bgm-thumb-placeholder {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #888;
+            font-size: 10px;
+            font-weight: bold;
+            letter-spacing: 0.04em;
+        }
+
+        .anigamerkit-bgm-thumb.is-small,
+        .anigamerkit-bgm-thumb-placeholder.is-small {
+            width: 42px;
+            height: 58px;
+        }
+
+        .anigamerkit-bgm-thumb.is-medium,
+        .anigamerkit-bgm-thumb-placeholder.is-medium {
+            width: 56px;
+            height: 78px;
+        }
+
         .anigamerkit-bgm-search-results,
         .anigamerkit-bgm-history-list {
             display: flex;
             flex-direction: column;
             gap: 6px;
             margin-top: 8px;
-            max-height: 220px;
+            max-height: 260px;
             overflow-y: auto;
         }
 
         .anigamerkit-bgm-search-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
             padding: 8px 10px;
             border: 1px solid rgba(128, 128, 128, 0.35);
             border-radius: 6px;
@@ -866,6 +915,10 @@ function injectStyles() {
             color: inherit;
             text-align: left;
             cursor: pointer;
+        }
+
+        .anigamerkit-bgm-search-title {
+            font-weight: bold;
         }
 
         .anigamerkit-bgm-search-item:hover:not(:disabled) {

@@ -1082,3 +1082,22 @@ test('bundled userscript includes Bangumi modules and @connect directives', asyn
   assert.match(bundled, /function initializeBangumiSync\(/);
   assert.match(bundled, /function openBangumiSettingsDialog\(/);
 });
+
+test('getBangumiSubjectThumbUrl picks preferred size, upgrades http, and rejects unsafe schemes', async () => {
+  const { getBangumiSubjectThumbUrl } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['getBangumiSubjectThumbUrl']
+  );
+
+  const subject = {
+    images: {
+      small: 'http://lain.bgm.tv/pic/cover/s/01/88/899.jpg',
+      medium: 'https://lain.bgm.tv/pic/cover/m/01/88/899.jpg'
+    }
+  };
+  assert.equal(getBangumiSubjectThumbUrl(subject, 'small'), 'https://lain.bgm.tv/pic/cover/s/01/88/899.jpg');
+  assert.equal(getBangumiSubjectThumbUrl(subject, 'medium'), 'https://lain.bgm.tv/pic/cover/m/01/88/899.jpg');
+  assert.equal(getBangumiSubjectThumbUrl({ image: 'https://lain.bgm.tv/pic/cover/c/fallback.jpg' }), 'https://lain.bgm.tv/pic/cover/c/fallback.jpg');
+  assert.equal(getBangumiSubjectThumbUrl({ images: { small: 'javascript:alert(1)' } }), null);
+  assert.equal(getBangumiSubjectThumbUrl(null), null);
+});

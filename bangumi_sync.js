@@ -1603,6 +1603,46 @@ function openBangumiEpisodeDialog(controller, DEFAULT_SETTINGS) {
     dialog.showModal();
 }
 
+function getBangumiSubjectThumbUrl(subject, preferred = 'small') {
+    const images = subject?.images;
+    const candidates = preferred === 'medium'
+        ? [images?.medium, images?.common, images?.small, images?.grid, images?.large, subject?.image]
+        : [images?.small, images?.grid, images?.medium, images?.common, images?.large, subject?.image];
+    for (const rawUrl of candidates) {
+        const trimmed = String(rawUrl ?? '').trim();
+        if (/^https?:\/\//i.test(trimmed)) {
+            return trimmed.replace(/^http:\/\//i, 'https://');
+        }
+    }
+    return null;
+}
+
+function createBangumiThumbElement(subject, { size = 'small' } = {}) {
+    const createPlaceholder = () => {
+        const placeholder = document.createElement('div');
+        placeholder.className = `anigamerkit-bgm-thumb-placeholder is-${size}`;
+        placeholder.setAttribute('aria-hidden', 'true');
+        placeholder.textContent = 'BGM';
+        return placeholder;
+    };
+
+    const url = getBangumiSubjectThumbUrl(subject, size === 'medium' ? 'medium' : 'small');
+    if (!url) {
+        return createPlaceholder();
+    }
+
+    const img = document.createElement('img');
+    img.className = `anigamerkit-bgm-thumb is-${size}`;
+    img.src = url;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', () => {
+        img.replaceWith(createPlaceholder());
+    }, { once: true });
+    return img;
+}
+
 function renderEpisodeTab(container, snapshot, controller) {
     const context = snapshot.context || readCurrentAnimeContext();
 
@@ -1617,6 +1657,12 @@ function renderEpisodeTab(container, snapshot, controller) {
     const subject = snapshot.subject;
     const subjectCard = document.createElement('div');
     subjectCard.className = 'anigamerkit-bgm-card';
+
+    const subjectHeader = document.createElement('div');
+    subjectHeader.className = 'anigamerkit-bgm-subject-header';
+
+    const subjectInfo = document.createElement('div');
+    subjectInfo.className = 'anigamerkit-bgm-subject-info';
 
     const subjectLink = document.createElement('a');
     subjectLink.className = 'anigamerkit-bgm-link is-heading';
@@ -1664,7 +1710,9 @@ function renderEpisodeTab(container, snapshot, controller) {
     });
     colRow.append(colLabel, colSelect);
 
-    subjectCard.append(subjectLink, subName, colRow);
+    subjectInfo.append(subjectLink, subName, colRow);
+    subjectHeader.append(createBangumiThumbElement(subject, { size: 'medium' }), subjectInfo);
+    subjectCard.appendChild(subjectHeader);
     container.appendChild(subjectCard);
 
     // Current episode quick actions
@@ -1871,8 +1919,14 @@ function renderMappingTab(container, snapshot, controller, onBound) {
                 const option = document.createElement('button');
                 option.type = 'button';
                 option.className = 'anigamerkit-bgm-search-item';
+
+                const info = document.createElement('div');
+                info.className = 'anigamerkit-bgm-search-info';
+
                 const mainTitle = document.createElement('div');
+                mainTitle.className = 'anigamerkit-bgm-search-title';
                 mainTitle.textContent = item.name_cn || item.name;
+
                 const sub = document.createElement('div');
                 sub.className = 'anigamerkit-bgm-muted';
                 sub.textContent = [
@@ -1880,7 +1934,9 @@ function renderMappingTab(container, snapshot, controller, onBound) {
                     item.date || '',
                     `ID: ${item.id}`
                 ].filter(Boolean).join(' · ');
-                option.append(mainTitle, sub);
+
+                info.append(mainTitle, sub);
+                option.append(createBangumiThumbElement(item, { size: 'small' }), info);
                 option.addEventListener('click', async () => {
                     option.disabled = true;
                     try {
