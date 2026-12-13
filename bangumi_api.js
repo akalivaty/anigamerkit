@@ -1,0 +1,415 @@
+'use strict';
+
+const BANGUMI_API_BASE = 'https://api.bgm.tv';
+const BANGUMI_TOKEN_PAGE_URL = 'https://next.bgm.tv/demo/access-token';
+const BANGUMI_DATA_URLS = [
+    'https://cdn.jsdelivr.net/npm/bangumi-data@0.3/dist/data.json',
+    'https://unpkg.com/bangumi-data@0.3/dist/data.json'
+];
+const BANGUMI_REQUEST_TIMEOUT = 15000;
+const BANGUMI_DATA_TIMEOUT = 30000;
+const BANGUMI_DATA_TTL_MS = 24 * 60 * 60 * 1000;
+const BANGUMI_DATA_CACHE_KEY = 'bangumiDataIndex';
+
+const BANGUMI_COLLECTION_TYPE = {
+    WISH: 1,
+    COLLECT: 2,
+    DOING: 3,
+    ON_HOLD: 4,
+    DROPPED: 5
+};
+
+const BANGUMI_COLLECTION_LABELS = {
+    [BANGUMI_COLLECTION_TYPE.WISH]: '想看',
+    [BANGUMI_COLLECTION_TYPE.COLLECT]: '看過',
+    [BANGUMI_COLLECTION_TYPE.DOING]: '在看',
+    [BANGUMI_COLLECTION_TYPE.ON_HOLD]: '擱置',
+    [BANGUMI_COLLECTION_TYPE.DROPPED]: '拋棄'
+};
+
+const BANGUMI_EPISODE_COLLECTION_TYPE = {
+    NOT_COLLECTED: 0,
+    WISH: 1,
+    DONE: 2,
+    DROPPED: 3
+};
+
+const BANGUMI_EPISODE_TYPE = {
+    MAIN: 0,
+    SP: 1
+};
+
+let bangumiDataIndexPromise = null;
+
+function getBangumiUserAgent() {
+    const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version)
+        ? GM_info.script.version
+        : '1.5.1';
+    return `akalivaty/anigamerkit/${version} (https://github.com/akalivaty/anigamerkit)`;
+}
+
+class BangumiApiError extends Error {
+    constructor(message, { status = 0, code = 'UNKNOWN', data = null } = {}) {
+        super(message);
+        this.name = 'BangumiApiError';
+        this.status = status;
+        this.code = code;
+        this.data = data;
+    }
+}
+
+/**
+ * Normalize an anime title for fuzzy/exact dictionary lookup across Traditional/Simplified/punctuation variants.
+ * @param {string} title
+ * @returns {string}
+ **/
+function normalizeAnimeTitle(title) {
+    return String(title ?? '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[\s\u3000]+/g, '')
+        .replace(/[！!？?：:・·\-—–_~～「」『』（）()【】\[\]《》〈〉、。,.，。'"‘’“”\/\\]/g, '');
+}
+
+/**
+ * Perform a cross-origin JSON request via GM_xmlhttpRequest.
+ * Never logs or exposes Authorization headers.
+ * @param {{ method?: string, url: string, headers?: Object, body?: Object|string|null, timeout?: number }} options
+ * @returns {Promise<{ status: number, data: any }>}
+ **/
+function gmRequestJson({ method = 'GET', url, headers = {}, body = null, timeout = BANGUMI_REQUEST_TIMEOUT }) {
+    return new Promise((resolve, reject) => {
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            reject(new BangumiApiError('目前環境不支援 GM_xmlhttpRequest', { code: 'UNSUPPORTED' }));
+            return;
+        }
+
+        const payload = body === null || body === undefined
+            ? undefined
+            : (typeof body === 'string' ? body : JSON.stringify(body));
+
+        GM_xmlhttpRequest({
+            method,
+            url,
+            headers,
+            data: payload,
+            timeout,
+            onload: (response) => {
+                const status = response.status ?? 0;
+                const text = response.responseText ?? '';
+                let data = null;
+                if (text) {
+                    try {
+                        data = JSON.parse(text);
+                    } catch {
+                        data = text;
+                    }
+                }
+                if (status >= 200 && status < 300) {
+                    resolve({ status, data });
+                    return;
+                }
+                const apiMessage = (data && typeof data === 'object')
+                    ? (data.description || data.title || data.message || '')
+                    : '';
+                const code = status === 401
+                    ? 'UNAUTHORIZED'
+                    : status === 404
+                        ? 'NOT_FOUND'
+                        : status === 429
+                            ? 'RATE_LIMITED'
+                            : status === 400
+                                ? 'BAD_REQUEST'
+                                : 'HTTP_ERROR';
+                reject(new BangumiApiError(
+                    apiMessage ? `HTTP ${status}: ${apiMessage}` : `HTTP ${status}`,
+                    { status, code, data }
+                ));
+            },
+            onerror: () => reject(new BangumiApiError('網路連線失敗', { code: 'NETWORK_ERROR' })),
+            ontimeout: () => reject(new BangumiApiError('請求逾時', { code: 'TIMEOUT' }))
+        });
+    });
+}
+
+/**
+ * Call a Bangumi API v0 endpoint with required User-Agent and optional Bearer token.
+ * @param {string} path
+ * @param {{ method?: string, token?: string, body?: Object|null, timeout?: number }} [options]
+ * @returns {Promise<{ status: number, data: any }>}
+ **/
+function bangumiRequest(path, { method = 'GET', token = '', body = null, timeout = BANGUMI_REQUEST_TIMEOUT } = {}) {
+    const headers = {
+        Accept: 'application/json',
+        'User-Agent': getBangumiUserAgent()
+    };
+    const trimmedToken = String(token ?? '').trim();
+    if (trimmedToken) {
+        headers.Authorization = `Bearer ${trimmedToken}`;
+    }
+    if (body !== null && body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+    }
+    const url = path.startsWith('http') ? path : `${BANGUMI_API_BASE}${path}`;
+    return gmRequestJson({ method, url, headers, body, timeout });
+}
+
+async function bangumiGetMe(token) {
+    const { data } = await bangumiRequest('/v0/me', { token });
+    return data;
+}
+
+async function bangumiSearchSubjects(keyword, { token = '', limit = 10 } = {}) {
+    const query = String(keyword ?? '').trim();
+    if (!query) {
+        return [];
+    }
+    const { data } = await bangumiRequest(`/v0/search/subjects?limit=${encodeURIComponent(limit)}`, {
+        method: 'POST',
+        token,
+        body: {
+            keyword: query,
+            sort: 'match',
+            filter: {
+                type: [2]
+            }
+        }
+    });
+    return Array.isArray(data?.data) ? data.data : [];
+}
+
+async function bangumiGetSubject(subjectId, { token = '' } = {}) {
+    const { data } = await bangumiRequest(`/v0/subjects/${encodeURIComponent(subjectId)}`, { token });
+    return data;
+}
+
+/**
+ * Fetch the user's collection record for a subject. Returns null when not collected (404).
+ * @param {string|number} userKey - username or numeric user ID from /v0/me
+ * @param {number} subjectId
+ * @param {string} token
+ * @returns {Promise<Object|null>}
+ **/
+async function bangumiGetUserCollection(userKey, subjectId, token) {
+    try {
+        const { data } = await bangumiRequest(
+            `/v0/users/${encodeURIComponent(userKey)}/collections/${encodeURIComponent(subjectId)}`,
+            { token }
+        );
+        return data;
+    } catch (error) {
+        if (error instanceof BangumiApiError && error.status === 404) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+/**
+ * Create or update a user's subject collection.
+ * Pass only the intended fields when creating, or preserve existing fields when updating.
+ * @param {number} subjectId
+ * @param {Object} payload
+ * @param {string} token
+ **/
+async function bangumiUpsertUserCollection(subjectId, payload, token) {
+    await bangumiRequest(`/v0/users/-/collections/${encodeURIComponent(subjectId)}`, {
+        method: 'POST',
+        token,
+        body: payload
+    });
+}
+
+/**
+ * Fetch episodes along with the user's watched status for a collected subject.
+ * Paginates up to 500 episodes so long-running series are covered.
+ * @param {number} subjectId
+ * @param {string} token
+ * @returns {Promise<Array<{ episode: Object, type: number }>>}
+ **/
+async function bangumiGetUserEpisodeCollections(subjectId, token) {
+    const limit = 100;
+    const maxPages = 5;
+    const all = [];
+
+    for (let page = 0; page < maxPages; page += 1) {
+        const offset = page * limit;
+        const { data } = await bangumiRequest(
+            `/v0/users/-/collections/${encodeURIComponent(subjectId)}/episodes?limit=${limit}&offset=${offset}`,
+            { token }
+        );
+        const batch = Array.isArray(data?.data) ? data.data : [];
+        all.push(...batch);
+        const total = Number(data?.total ?? batch.length);
+        if (batch.length < limit || all.length >= total) {
+            break;
+        }
+    }
+
+    return all;
+}
+
+/**
+ * Fallback episode listing when the subject is not yet in the user's collection.
+ * Normalized to the same `{ episode, type }` shape as bangumiGetUserEpisodeCollections.
+ * @param {number} subjectId
+ * @param {{ token?: string }} [options]
+ * @returns {Promise<Array<{ episode: Object, type: number }>>}
+ **/
+async function bangumiGetEpisodes(subjectId, { token = '' } = {}) {
+    const limit = 100;
+    const maxPages = 5;
+    const all = [];
+
+    for (let page = 0; page < maxPages; page += 1) {
+        const offset = page * limit;
+        const { data } = await bangumiRequest(
+            `/v0/episodes?subject_id=${encodeURIComponent(subjectId)}&limit=${limit}&offset=${offset}`,
+            { token }
+        );
+        const batch = Array.isArray(data?.data) ? data.data : [];
+        all.push(...batch.map((episode) => ({
+            episode,
+            type: BANGUMI_EPISODE_COLLECTION_TYPE.NOT_COLLECTED
+        })));
+        const total = Number(data?.total ?? batch.length);
+        if (batch.length < limit || all.length >= total) {
+            break;
+        }
+    }
+
+    return all;
+}
+
+async function bangumiUpdateEpisodeCollection(episodeId, type, token) {
+    await bangumiRequest(`/v0/users/-/collections/-/episodes/${encodeURIComponent(episodeId)}`, {
+        method: 'PUT',
+        token,
+        body: { type }
+    });
+}
+
+async function bangumiBatchUpdateEpisodeCollections(subjectId, episodeIds, type, token) {
+    if (!Array.isArray(episodeIds) || episodeIds.length === 0) {
+        return;
+    }
+    await bangumiRequest(`/v0/users/-/collections/${encodeURIComponent(subjectId)}/episodes`, {
+        method: 'PATCH',
+        token,
+        body: {
+            episode_id: episodeIds,
+            type
+        }
+    });
+}
+
+/**
+ * Extract a compact lookup index from bangumi-data's dist/data.json so GM storage stays small.
+ * @param {{ items?: Array<Object> }} rawData
+ * @returns {{ byGamerId: Object<string, number>, byTitle: Object<string, number>, itemCount: number, gamerCount: number, fetchedAt: number }}
+ **/
+function buildBangumiDataIndex(rawData, now = Date.now()) {
+    const items = Array.isArray(rawData?.items) ? rawData.items : [];
+    const byGamerId = Object.create(null);
+    const byTitle = Object.create(null);
+    let itemCount = 0;
+    let gamerCount = 0;
+
+    for (const item of items) {
+        const sites = Array.isArray(item?.sites) ? item.sites : [];
+        const bgmSite = sites.find((site) => site?.site === 'bangumi' && /^\d+$/.test(String(site.id ?? '')));
+        if (!bgmSite) {
+            continue;
+        }
+        const subjectId = Number(bgmSite.id);
+        itemCount += 1;
+
+        for (const site of sites) {
+            if ((site?.site === 'gamer' || site?.site === 'gamer_hk') && /^\d+$/.test(String(site.id ?? ''))) {
+                const gamerId = String(site.id);
+                if (!(gamerId in byGamerId)) {
+                    byGamerId[gamerId] = subjectId;
+                    gamerCount += 1;
+                }
+            }
+        }
+
+        const candidateTitles = [
+            ...(Array.isArray(item?.titleTranslate?.['zh-Hant']) ? item.titleTranslate['zh-Hant'] : []),
+            ...(Array.isArray(item?.titleTranslate?.['zh-Hans']) ? item.titleTranslate['zh-Hans'] : []),
+            item?.title
+        ];
+        for (const candidate of candidateTitles) {
+            const normalized = normalizeAnimeTitle(candidate);
+            if (normalized && !(normalized in byTitle)) {
+                byTitle[normalized] = subjectId;
+            }
+        }
+    }
+
+    return {
+        byGamerId: { ...byGamerId },
+        byTitle: { ...byTitle },
+        itemCount,
+        gamerCount,
+        fetchedAt: now
+    };
+}
+
+function getCachedBangumiDataIndex() {
+    const cached = GM_getValue(BANGUMI_DATA_CACHE_KEY, null);
+    if (!cached || typeof cached !== 'object' || !cached.byGamerId || !cached.byTitle) {
+        return null;
+    }
+    return cached;
+}
+
+/**
+ * Load the compact bangumi-data index from GM storage, refreshing from CDN when stale or forced.
+ * @param {{ forceRefresh?: boolean }} [options]
+ * @returns {Promise<Object|null>}
+ **/
+async function loadBangumiDataIndex({ forceRefresh = false } = {}) {
+    const cached = getCachedBangumiDataIndex();
+    if (!forceRefresh && cached && (Date.now() - Number(cached.fetchedAt || 0)) < BANGUMI_DATA_TTL_MS) {
+        return cached;
+    }
+
+    if (bangumiDataIndexPromise) {
+        return bangumiDataIndexPromise;
+    }
+
+    bangumiDataIndexPromise = (async () => {
+        let lastError = null;
+        for (const url of BANGUMI_DATA_URLS) {
+            try {
+                const { data } = await gmRequestJson({
+                    method: 'GET',
+                    url,
+                    headers: { Accept: 'application/json' },
+                    timeout: BANGUMI_DATA_TIMEOUT
+                });
+                const index = buildBangumiDataIndex(data);
+                if (index.itemCount > 0) {
+                    GM_setValue(BANGUMI_DATA_CACHE_KEY, index);
+                    return index;
+                }
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        if (cached) {
+            return cached;
+        }
+        if (lastError) {
+            console.error('Failed to load bangumi-data index:', lastError);
+        }
+        return null;
+    })();
+
+    try {
+        return await bangumiDataIndexPromise;
+    } finally {
+        bangumiDataIndexPromise = null;
+    }
+}

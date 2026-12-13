@@ -104,6 +104,12 @@ function initializePlayerToolbar(DEFAULT_SETTINGS) {
         animeTitle.before(toolbar);
 
         toolbar.append(...createContinuousPlayButtons(DEFAULT_SETTINGS));
+        const bangumiButton = typeof createBangumiToolbarButton === 'function'
+            ? createBangumiToolbarButton(DEFAULT_SETTINGS)
+            : null;
+        if (bangumiButton) {
+            toolbar.append(bangumiButton);
+        }
     });
 }
 

@@ -13,6 +13,9 @@
 // @grant        GM_getValue
 // @grant        GM_xmlhttpRequest
 // @connect      bahamut.com.tw
+// @connect      api.bgm.tv
+// @connect      cdn.jsdelivr.net
+// @connect      unpkg.com
 // ==/UserScript==
 
 onDomReady(() => {
@@ -30,6 +33,7 @@ onDomReady(() => {
         enableSkipVideo: true,
         skipDuration: 89,
         phoneBarcode: "",
+        enableBangumiSync: false,
     };
 
     injectStyles();

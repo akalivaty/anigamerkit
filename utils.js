@@ -199,6 +199,23 @@ function injectStyles() {
             cursor: pointer;
         }
 
+        .anigamerkit-settings-action-btn {
+            margin-left: 8px;
+            padding: 4px 10px;
+            border: 1px solid rgba(64, 195, 221, 0.9);
+            border-radius: 5px;
+            background-color: rgba(64, 195, 221, 0.16);
+            color: rgb(16, 118, 138);
+            font-size: 13px;
+            font-weight: bold;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .anigamerkit-settings-action-btn:hover {
+            background-color: rgba(64, 195, 221, 0.3);
+        }
+
         .anigamerkit-settings-dark-text {
             color: black;
         }
@@ -585,6 +602,323 @@ function injectStyles() {
         #custom-input-box:focus {
             border-color: rgba(255, 255, 255, 0.18);
         }
+
+        .anigamerkit-bgm-dialog {
+            width: min(560px, calc(100vw - 32px));
+            max-height: min(82vh, 720px);
+            box-sizing: border-box;
+            padding: 18px 20px;
+            border: 1px solid #ccc;
+            border-radius: 10px;
+            background-color: #fff;
+            color: #222;
+            font-size: 14px;
+            line-height: 1.5;
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+            overflow-y: auto;
+        }
+
+        .anigamerkit-bgm-dialog::backdrop {
+            background: rgba(0, 0, 0, 0.45);
+        }
+
+        .anigamerkit-bgm-dialog.is-dark {
+            border-color: #4a4a4a;
+            background-color: #262626;
+            color: #eee;
+        }
+
+        .anigamerkit-bgm-title {
+            margin: 0 0 12px;
+            font-size: 19px;
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-section-title {
+            font-size: 14px;
+            font-weight: bold;
+            margin-bottom: 8px;
+        }
+
+        .anigamerkit-bgm-card {
+            padding: 12px;
+            margin-bottom: 10px;
+            border: 1px solid rgba(128, 128, 128, 0.3);
+            border-radius: 8px;
+        }
+
+        .anigamerkit-bgm-tabs {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 12px;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+            padding-bottom: 8px;
+        }
+
+        .anigamerkit-bgm-tab {
+            padding: 6px 12px;
+            border: 1px solid rgba(128, 128, 128, 0.4);
+            border-radius: 6px;
+            background: transparent;
+            color: inherit;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .anigamerkit-bgm-tab.is-active {
+            border-color: rgb(64, 195, 221);
+            background-color: rgb(64, 195, 221);
+            color: rgb(6, 42, 51);
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .anigamerkit-bgm-row.is-space-between,
+        .anigamerkit-bgm-actions.is-space-between {
+            justify-content: space-between;
+        }
+
+        .anigamerkit-bgm-field {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-top: 8px;
+        }
+
+        .anigamerkit-bgm-check {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 8px;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .anigamerkit-bgm-check input {
+            accent-color: rgb(64, 195, 221);
+        }
+
+        .anigamerkit-bgm-input,
+        .anigamerkit-bgm-select {
+            padding: 6px 8px;
+            border: 1px solid rgba(128, 128, 128, 0.45);
+            border-radius: 5px;
+            background: transparent;
+            color: inherit;
+            font-size: 13px;
+            box-sizing: border-box;
+        }
+
+        .anigamerkit-bgm-dialog.is-dark .anigamerkit-bgm-select option {
+            background-color: #262626;
+            color: #eee;
+        }
+
+        .anigamerkit-bgm-input.is-grow {
+            flex: 1 1 200px;
+            min-width: 0;
+        }
+
+        .anigamerkit-bgm-input.is-short {
+            width: 76px;
+        }
+
+        .anigamerkit-bgm-btn {
+            padding: 6px 12px;
+            border: none;
+            border-radius: 5px;
+            background-color: rgb(64, 195, 221);
+            color: rgb(6, 42, 51);
+            font-size: 13px;
+            font-weight: bold;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .anigamerkit-bgm-btn:disabled {
+            opacity: 0.55;
+            cursor: default;
+        }
+
+        .anigamerkit-bgm-btn.is-secondary {
+            border: 1px solid rgba(128, 128, 128, 0.45);
+            background: transparent;
+            color: inherit;
+            font-weight: normal;
+        }
+
+        .anigamerkit-bgm-btn.is-danger {
+            border: 1px solid rgba(220, 53, 69, 0.65);
+            background: rgba(220, 53, 69, 0.14);
+            color: rgb(220, 53, 69);
+            font-weight: normal;
+        }
+
+        .anigamerkit-bgm-pill-link {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 10px;
+            border: 1px solid rgba(64, 195, 221, 0.55);
+            border-radius: 999px;
+            color: rgb(32, 148, 173);
+            font-size: 12px;
+            text-decoration: none;
+        }
+
+        .anigamerkit-bgm-dialog.is-dark .anigamerkit-bgm-pill-link {
+            color: rgb(110, 214, 235);
+        }
+
+        .anigamerkit-bgm-link {
+            color: rgb(32, 148, 173);
+            text-decoration: none;
+        }
+
+        .anigamerkit-bgm-link:hover {
+            text-decoration: underline;
+        }
+
+        .anigamerkit-bgm-link.is-heading {
+            font-size: 16px;
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-dialog.is-dark .anigamerkit-bgm-link {
+            color: rgb(110, 214, 235);
+        }
+
+        .anigamerkit-bgm-status {
+            margin: 4px 0;
+            font-size: 13px;
+        }
+
+        .anigamerkit-bgm-status.is-ok {
+            color: rgb(40, 167, 69);
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-status.is-error {
+            color: rgb(220, 53, 69);
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-muted {
+            color: #888;
+            font-size: 12px;
+            margin: 4px 0;
+        }
+
+        .anigamerkit-bgm-ep-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            max-height: 180px;
+            overflow-y: auto;
+        }
+
+        .anigamerkit-bgm-ep-cell {
+            min-width: 38px;
+            padding: 4px 8px;
+            border: 1px solid rgba(128, 128, 128, 0.45);
+            border-radius: 5px;
+            background: transparent;
+            color: inherit;
+            font-size: 12px;
+            cursor: pointer;
+        }
+
+        .anigamerkit-bgm-ep-cell.is-done {
+            border-color: rgb(64, 195, 221);
+            background-color: rgb(64, 195, 221);
+            color: rgb(6, 42, 51);
+            font-weight: bold;
+        }
+
+        .anigamerkit-bgm-ep-cell.is-current {
+            box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.9);
+        }
+
+        .anigamerkit-bgm-search-results,
+        .anigamerkit-bgm-history-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 8px;
+            max-height: 220px;
+            overflow-y: auto;
+        }
+
+        .anigamerkit-bgm-search-item {
+            padding: 8px 10px;
+            border: 1px solid rgba(128, 128, 128, 0.35);
+            border-radius: 6px;
+            background: transparent;
+            color: inherit;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .anigamerkit-bgm-search-item:hover:not(:disabled) {
+            border-color: rgb(64, 195, 221);
+            background-color: rgba(64, 195, 221, 0.14);
+        }
+
+        .anigamerkit-bgm-history-wrap {
+            margin-top: 8px;
+        }
+
+        .anigamerkit-bgm-history-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 6px 8px;
+            border: 1px solid rgba(128, 128, 128, 0.25);
+            border-radius: 6px;
+        }
+
+        .anigamerkit-bgm-history-info {
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+
+        .anigamerkit-bgm-badge {
+            flex-shrink: 0;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            border: 1px solid rgba(128, 128, 128, 0.4);
+        }
+
+        .anigamerkit-bgm-badge.is-synced {
+            border-color: rgba(40, 167, 69, 0.6);
+            color: rgb(40, 167, 69);
+        }
+
+        .anigamerkit-bgm-badge.is-pending {
+            border-color: rgba(255, 193, 7, 0.7);
+            color: rgb(210, 145, 0);
+        }
+
+        .anigamerkit-bgm-badge.is-unmatched {
+            border-color: rgba(220, 53, 69, 0.6);
+            color: rgb(220, 53, 69);
+        }
+
+        .anigamerkit-bgm-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 12px;
+        }
     `;
     const style = document.createElement('style');
     style.textContent = css;
@@ -607,6 +941,9 @@ function filterPage(DEFAULT_SETTINGS) {
         }
     } else if (pageType === 'video') {
         initializePlayerToolbar(DEFAULT_SETTINGS);
+        if (typeof initializeBangumiSync === 'function') {
+            initializeBangumiSync(DEFAULT_SETTINGS);
+        }
 
         if (GM_getValue('showVideoPoster', DEFAULT_SETTINGS.showVideoPoster)) {
             showVideoPoster();

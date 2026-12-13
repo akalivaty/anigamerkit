@@ -1,6 +1,6 @@
 - [ ] 直向橫向長截圖，或是自動偵測方向
 - [ ] video element 下方加入 "a-b loop" and "export as gif" (with 指定壓縮大小自動調節壓縮參數)
-- [ ] 接上bangumi api
+- [x] 接上bangumi api
 - [ ] embedding model 過濾相同意思的彈幕
 - [x] 自動播放下一集
 - [x] 馬拉松模式(目前全部集數自動連播)(optional：跨季支援)

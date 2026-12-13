@@ -67,6 +67,16 @@ const SETTINGS_SCHEMA = [
             uppercase: true,
             placeholder: '輸入載具條碼'
         }
+    },
+    {
+        key: 'enableBangumiSync',
+        checkboxId: 'enableBangumiSyncCheckbox',
+        label: '啟用 Bangumi 觀看進度同步',
+        button: {
+            id: 'bangumiSettingsBtn',
+            label: '設定／登入',
+            onClick: (DEFAULT_SETTINGS) => openBangumiSettingsDialog(DEFAULT_SETTINGS)
+        }
     }
 ];
 
@@ -152,7 +162,7 @@ function createSettingsPanel(DEFAULT_SETTINGS, isDarkMode) {
                 value: GM_getValue(setting.input.key, DEFAULT_SETTINGS[setting.input.key])
             } : null
         };
-        const control = createOption(viewModel, isDarkMode);
+        const control = createOption(viewModel, isDarkMode, DEFAULT_SETTINGS);
         optionContainer.appendChild(control.container);
         return control;
     });
@@ -190,7 +200,7 @@ function createOptionContainer() {
  * @param {boolean} isDarkMode - A boolean indicating if the dark theme is enabled
  * @return {Object} The rendered controls and their schema entry
  **/
-function createOption(setting, isDarkMode) {
+function createOption(setting, isDarkMode, DEFAULT_SETTINGS) {
     const container = document.createElement('div');
     container.className = 'anigamerkit-settings-option';
 
@@ -270,6 +280,16 @@ function createOption(setting, isDarkMode) {
         }
 
         container.appendChild(inputBox);
+    }
+
+    if (setting.button) {
+        const actionBtn = document.createElement('button');
+        actionBtn.type = 'button';
+        actionBtn.id = setting.button.id;
+        actionBtn.className = 'anigamerkit-settings-action-btn';
+        actionBtn.textContent = setting.button.label;
+        actionBtn.addEventListener('click', () => setting.button.onClick?.(DEFAULT_SETTINGS));
+        container.appendChild(actionBtn);
     }
 
     return { setting, container, checkBox, inputBox };

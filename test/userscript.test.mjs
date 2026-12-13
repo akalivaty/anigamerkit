@@ -224,7 +224,8 @@ test('settings schema includes every persisted option', async () => {
       'enableCenteredDanmukuBox',
       'enableSkipVideo',
       'enableSpeedControlShortcut',
-      'enableAutoInputPaymentInfo'
+      'enableAutoInputPaymentInfo',
+      'enableBangumiSync'
     ]
   );
 });
@@ -775,4 +776,309 @@ test('danmuku ignores modified Tab and Enter outside its own input box', async (
   });
   assert.equal(prevented, false);
   assert.equal(sendClicks, 0);
+});
+
+async function loadCombinedFunctions(files, names, context = {}) {
+  const sources = await Promise.all(files.map((file) => readFile(path.join(projectRoot, file), 'utf8')));
+  const stripped = sources.map((source) => source.replace(/^\s*['"]use strict['"];?\s*/, ''));
+  const sandbox = {
+    console: { log() {}, error() {} },
+    Event: TestEvent,
+    URL,
+    ...context
+  };
+
+  vm.runInNewContext(
+    `'use strict';\n${stripped.join('\n\n')}\nglobalThis.__test = { ${names.join(', ')} };`,
+    sandbox,
+    { filename: files.join('+') }
+  );
+
+  return sandbox.__test;
+}
+
+test('buildBangumiDataIndex extracts compact gamer ID and title lookup tables', async () => {
+  const { buildBangumiDataIndex, normalizeAnimeTitle } = await loadFunctions(
+    'bangumi_api.js',
+    ['buildBangumiDataIndex', 'normalizeAnimeTitle']
+  );
+
+  const rawData = {
+    items: [
+      {
+        title: '葬送のフリーレン',
+        titleTranslate: {
+          'zh-Hant': ['葬送的芙莉蓮'],
+          'zh-Hans': ['葬送的芙莉莲']
+        },
+        sites: [
+          { site: 'bangumi', id: '400602' },
+          { site: 'gamer', id: '127579' },
+          { site: 'gamer_hk', id: '127580' }
+        ]
+      },
+      {
+        title: 'No Bangumi ID',
+        sites: [{ site: 'gamer', id: '999999' }]
+      }
+    ]
+  };
+
+  const index = buildBangumiDataIndex(rawData, 1700000000000);
+  assert.equal(index.itemCount, 1);
+  assert.equal(index.gamerCount, 2);
+  assert.equal(index.fetchedAt, 1700000000000);
+  assert.equal(index.byGamerId['127579'], 400602);
+  assert.equal(index.byGamerId['127580'], 400602);
+  assert.equal(index.byGamerId['999999'], undefined);
+  assert.equal(index.byTitle[normalizeAnimeTitle('葬送的芙莉蓮')], 400602);
+  assert.equal(index.byTitle[normalizeAnimeTitle('葬送的芙莉莲')], 400602);
+  assert.equal(index.byTitle[normalizeAnimeTitle('葬送のフリーレン')], 400602);
+});
+
+test('bangumiRequest attaches User-Agent & Bearer token and handles 404/401 errors', async () => {
+  const requests = [];
+  let nextResponse = { status: 200, responseText: JSON.stringify({ id: 1, username: 'tester' }) };
+
+  const { bangumiGetMe, bangumiGetUserCollection, BangumiApiError } = await loadFunctions(
+    'bangumi_api.js',
+    ['bangumiGetMe', 'bangumiGetUserCollection', 'BangumiApiError'],
+    {
+      GM_info: { script: { version: '1.5.1' } },
+      GM_xmlhttpRequest(opts) {
+        requests.push(opts);
+        opts.onload(nextResponse);
+      }
+    }
+  );
+
+  const me = await bangumiGetMe('secret-token');
+  assert.equal(me.username, 'tester');
+  assert.equal(requests[0].headers.Authorization, 'Bearer secret-token');
+  assert.match(requests[0].headers['User-Agent'], /akalivaty\/anigamerkit\/1\.5\.1/);
+
+  nextResponse = { status: 404, responseText: JSON.stringify({ title: 'Not Found' }) };
+  const collection = await bangumiGetUserCollection('tester', 400602, 'secret-token');
+  assert.equal(collection, null);
+
+  nextResponse = { status: 401, responseText: JSON.stringify({ description: 'Invalid token' }) };
+  await assert.rejects(
+    () => bangumiGetMe('bad-token'),
+    (err) => err instanceof BangumiApiError && err.status === 401 && err.code === 'UNAUTHORIZED'
+  );
+});
+
+test('parseAnimeTitleAndEpisode handles main, decimal, movie and special labels', async () => {
+  const { parseAnimeTitleAndEpisode } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['parseAnimeTitleAndEpisode']
+  );
+
+  assert.deepEqual({ ...parseAnimeTitleAndEpisode('葬送的芙莉蓮 [1]') }, {
+    title: '葬送的芙莉蓮',
+    episodeLabel: '1',
+    episodeNumber: 1,
+    episodeKind: 'main'
+  });
+
+  assert.deepEqual({ ...parseAnimeTitleAndEpisode('作品名稱 [12.5]') }, {
+    title: '作品名稱',
+    episodeLabel: '12.5',
+    episodeNumber: 12.5,
+    episodeKind: 'special_number'
+  });
+
+  assert.deepEqual({ ...parseAnimeTitleAndEpisode('劇場版作品 [電影]') }, {
+    title: '劇場版作品',
+    episodeLabel: '電影',
+    episodeNumber: null,
+    episodeKind: 'movie'
+  });
+
+  assert.deepEqual({ ...parseAnimeTitleAndEpisode('作品名稱 [OVA]') }, {
+    title: '作品名稱',
+    episodeLabel: 'OVA',
+    episodeNumber: null,
+    episodeKind: 'special'
+  });
+
+  assert.deepEqual({ ...parseAnimeTitleAndEpisode('沒有括號的作品') }, {
+    title: '沒有括號的作品',
+    episodeLabel: '',
+    episodeNumber: null,
+    episodeKind: 'unknown'
+  });
+});
+
+test('extractAcgSnFromDocument and parseBangumiSubjectIdInput parse valid IDs only', async () => {
+  const { extractAcgSnFromDocument, parseBangumiSubjectIdInput } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['extractAcgSnFromDocument', 'parseBangumiSubjectIdInput']
+  );
+
+  const doc = {
+    querySelectorAll: () => [
+      { getAttribute: () => 'https://acg.gamer.com.tw/acgDetail.php?s=127579' }
+    ]
+  };
+  assert.equal(extractAcgSnFromDocument(doc), '127579');
+
+  const refDoc = {
+    querySelectorAll: () => [
+      { getAttribute: () => '/animeRef.php?sn=98765' }
+    ]
+  };
+  assert.equal(extractAcgSnFromDocument(refDoc), '98765');
+
+  assert.equal(parseBangumiSubjectIdInput('400602'), 400602);
+  assert.equal(parseBangumiSubjectIdInput('https://bgm.tv/subject/400602'), 400602);
+  assert.equal(parseBangumiSubjectIdInput('https://bangumi.tv/subject/400602/ep'), 400602);
+  assert.equal(parseBangumiSubjectIdInput('https://chii.in/subject/400602?foo=1'), 400602);
+  assert.equal(parseBangumiSubjectIdInput('https://example.com/subject/400602'), null);
+  assert.equal(parseBangumiSubjectIdInput('0'), null);
+});
+
+test('matchBangumiEpisode supports offset, SP numbers, single-ep movie, and skips OVA', async () => {
+  const { matchBangumiEpisode, parseAnimeTitleAndEpisode } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['matchBangumiEpisode', 'parseAnimeTitleAndEpisode']
+  );
+
+  const episodes = [
+    { episode: { id: 101, type: 0, sort: 1, ep: 1 }, type: 2 },
+    { episode: { id: 102, type: 0, sort: 2, ep: 2 }, type: 0 },
+    { episode: { id: 201, type: 1, sort: 12.5, ep: 0 }, type: 0 }
+  ];
+
+  assert.equal(
+    matchBangumiEpisode(episodes, parseAnimeTitleAndEpisode('測試動畫 [2]'), 0)?.episode?.id,
+    102
+  );
+  assert.equal(
+    matchBangumiEpisode(episodes, parseAnimeTitleAndEpisode('測試動畫 [14]'), -12)?.episode?.id,
+    102
+  );
+  assert.equal(
+    matchBangumiEpisode(episodes, parseAnimeTitleAndEpisode('測試動畫 [12.5]'), 0)?.episode?.id,
+    201
+  );
+  assert.equal(
+    matchBangumiEpisode(episodes, parseAnimeTitleAndEpisode('測試動畫 [OVA]'), 0),
+    null
+  );
+
+  const movieEpisodes = [{ episode: { id: 301, type: 0, sort: 1, ep: 1 }, type: 0 }];
+  assert.equal(
+    matchBangumiEpisode(movieEpisodes, parseAnimeTitleAndEpisode('劇場版 [電影]'), 0)?.episode?.id,
+    301
+  );
+});
+
+test('shouldTriggerAutoSync respects ads, threshold, remaining seconds and dedup', async () => {
+  const { shouldTriggerAutoSync } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['shouldTriggerAutoSync']
+  );
+
+  assert.equal(shouldTriggerAutoSync({
+    currentTime: 1200,
+    duration: 1440,
+    isAdPlaying: false,
+    hasStarted: true,
+    thresholdPercent: 80,
+    alreadySynced: false
+  }), true);
+
+  // Blocked while an ad is playing
+  assert.equal(shouldTriggerAutoSync({
+    currentTime: 1200,
+    duration: 1440,
+    isAdPlaying: true,
+    hasStarted: true,
+    thresholdPercent: 80,
+    alreadySynced: false
+  }), false);
+
+  // Blocked when already synced
+  assert.equal(shouldTriggerAutoSync({
+    currentTime: 1400,
+    duration: 1440,
+    isAdPlaying: false,
+    hasStarted: true,
+    thresholdPercent: 80,
+    alreadySynced: true
+  }), false);
+
+  // Triggered when <= 90s remaining even if threshold is 95%
+  assert.equal(shouldTriggerAutoSync({
+    currentTime: 1360,
+    duration: 1440,
+    isAdPlaying: false,
+    hasStarted: true,
+    thresholdPercent: 95,
+    alreadySynced: false
+  }), true);
+
+  // Not triggered before threshold and with > 90s remaining
+  assert.equal(shouldTriggerAutoSync({
+    currentTime: 600,
+    duration: 1440,
+    isAdPlaying: false,
+    hasStarted: true,
+    thresholdPercent: 80,
+    alreadySynced: false
+  }), false);
+});
+
+test('upsertWatchHistory deduplicates by sn, keeps newest first, and caps length', async () => {
+  const { upsertWatchHistory, buildCollectionPayloadPreservingExisting, getBangumiToolbarButtonState } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['upsertWatchHistory', 'buildCollectionPayloadPreservingExisting', 'getBangumiToolbarButtonState']
+  );
+
+  let history = [];
+  history = upsertWatchHistory(history, { sn: '100', title: 'A', syncStatus: 'pending' }, 2);
+  history = upsertWatchHistory(history, { sn: '200', title: 'B', syncStatus: 'synced' }, 2);
+  history = upsertWatchHistory(history, { sn: '100', syncStatus: 'synced' }, 2);
+
+  assert.equal(history.length, 2);
+  assert.equal(history[0].sn, '100');
+  assert.equal(history[0].title, 'A');
+  assert.equal(history[0].syncStatus, 'synced');
+  assert.equal(history[1].sn, '200');
+
+  history = upsertWatchHistory(history, { sn: '300', title: 'C', syncStatus: 'synced' }, 2);
+  assert.deepEqual(Array.from(history, (item) => item.sn), ['300', '100']);
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(buildCollectionPayloadPreservingExisting(
+      { type: 3, rate: 9, comment: 'great', tags: ['動畫'], private: true },
+      2
+    ))),
+    { type: 2, rate: 9, comment: 'great', tags: ['動畫'], private: true }
+  );
+
+  assert.equal(getBangumiToolbarButtonState({ loggedIn: false }).label, 'BGM: 未登入');
+  assert.equal(getBangumiToolbarButtonState({ loggedIn: true, tokenInvalid: true }).label, 'BGM: 憑證過期');
+  assert.equal(
+    getBangumiToolbarButtonState({
+      loggedIn: true,
+      tokenInvalid: false,
+      loading: false,
+      subject: { id: 1, name_cn: '測試' },
+      matchedEpisode: { episode: { sort: 3 }, type: 2 }
+    }).active,
+    true
+  );
+});
+
+test('bundled userscript includes Bangumi modules and @connect directives', async () => {
+  const bundled = await readFile(path.join(projectRoot, 'dist', 'anigamer_kits.user.js'), 'utf8');
+
+  assert.match(bundled, /^\/\/\s+@connect\s+api\.bgm\.tv$/m);
+  assert.match(bundled, /^\/\/\s+@connect\s+cdn\.jsdelivr\.net$/m);
+  assert.match(bundled, /^\/\/\s+@connect\s+unpkg\.com$/m);
+  assert.match(bundled, /function bangumiGetMe\(/);
+  assert.match(bundled, /function initializeBangumiSync\(/);
+  assert.match(bundled, /function openBangumiSettingsDialog\(/);
 });
