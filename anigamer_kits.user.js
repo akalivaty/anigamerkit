@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AniGamerKit
 // @namespace    https://github.com/akalivaty/anigamerkit
-// @version      1.7.1
+// @version      1.7.2
 // @description  Enhance your experience of anime journey with AniGamerKit!
 // @author       yuva
 // @match        https://ani.gamer.com.tw/*
