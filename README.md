@@ -1,6 +1,6 @@
 # AniGamerKit
 
-AniGamerKit 是一套用於[巴哈姆特動畫瘋](https://ani.gamer.com.tw/)的 userscript，提供浮動播放器、彈幕輸入、影片快捷鍵與付款頁面輔助功能。
+AniGamerKit 是一套用於[巴哈姆特動畫瘋](https://ani.gamer.com.tw/)的 userscript，提供浮動播放器、彈幕輸入、Bangumi 進度同步與單集討論、影片快捷鍵與付款頁面輔助功能。
 
 點擊頁面右下角的 `+` 開啟設定面板，可透過開關啟用或停用功能。按下 `Apply` 後重新載入頁面即可套用。
 
@@ -16,6 +16,7 @@ AniGamerKit 是一套用於[巴哈姆特動畫瘋](https://ani.gamer.com.tw/)的
 
 ![設定面板](./img/setting_panel.png)
 ![浮動彈幕輸入框](./img/danmuku_box.png)
+![Bangumi 單集討論](./img/bgm_comment.png)
 
 - [x] 首頁自動展開更多動畫。
 - [x] 影片頁面顯示封面圖；在播放器上按右鍵可「複製封面圖片」或「複製封面網址」，開始播放後（播放中或暫停）還可「複製當前畫面」，以影片原始解析度複製按下右鍵那一刻的畫面，不含彈幕與控制列；廣告播放時不提供。選單會跟隨網站的深色模式；按住 `Shift` 再按右鍵可使用瀏覽器原本的選單。
@@ -28,7 +29,7 @@ AniGamerKit 是一套用於[巴哈姆特動畫瘋](https://ani.gamer.com.tw/)的
   - 「Bangumi 觀看進度同步」（於設定面板啟用後顯示）：使用 Bangumi Personal Access Token 連線，結合 `bangumi-data` 對照表與 Bangumi 搜尋自動配對動畫與集數，支援進度門檻自動點格子、手動校正條目與集數位移（Offset）、單集／批次標記及本機觀看歷史查詢與失敗重試。
 - [x] 「留言板右側顯示 Bangumi 單集討論」（獨立開關，可匿名瀏覽）：在動畫瘋播放頁留言板右側並排顯示對應集數的 Bangumi 章節吐槽，支援熱門／最新／最早排序、樓中樓回覆、BBCode 與 `[mask]` 防雷遮罩、手動校正條目與切換集數、登入 Bangumi Token 後直接點選或取消表情回應（貼貼），並提供前往原集討論頁留言的快速連結。
 - [x] 右下角設定按鈕左側的「答」按鈕可開啟動漫通每日答題；每天限答一次，題目下方提供 Google AI 模式查詢連結，當天已答過（或未登入）會自動隱藏按鈕。關閉視窗不會送出答案。
-- [x] 按下 `Tab` 開啟置中的浮動彈幕輸入框，支援一般、浮動與全螢幕播放。
+- [x] 按下 `Tab` 開啟置中的浮動彈幕輸入框，支援一般、浮動與全螢幕播放，可於設定面板調整不透明度。
 - [x] 按下 `Shift + 1` 快轉指定秒數，預設為 89 秒，適合略過常見的 OP／ED 長度。
 - [x] 按下 `Shift + >` 或 `Shift + <` 調高或降低播放速度。
 - [x] 付款頁面自動勾選同意項目，並可自動填入手機條碼載具。
@@ -63,6 +64,21 @@ AniGamerKit 是一套用於[巴哈姆特動畫瘋](https://ani.gamer.com.tw/)的
 - 縮放熱區平常保持透明；滑鼠移入播放器時，四角才會顯示半透明的 L 型角標。
 - 調整瀏覽器視窗大小時保留目前位置；若沒有手動縮放過，寬度會依新視窗重新計算，手動縮放過則維持手動的大小。
 
+## Bangumi 整合
+
+### 觀看進度同步
+
+- 需在設定面板勾選「啟用 Bangumi 觀看進度同步」，並點擊「設定／登入」輸入 Bangumi Personal Access Token（可於 `https://next.bgm.tv/demo/access-token` 產生）。
+- 結合 `bangumi-data` 對照表與 Bangumi 條目搜尋自動配對目前觀看的動畫與集數；若自動配對有誤或分季集數編號不同，可在工具列開啟面板手動指定條目與集數位移（Offset）。
+- 播放進度達設定門檻（或剩餘 90 秒內）時自動將該集標記為看過，並保留本機觀看歷史供查詢與失敗重試。
+
+### 單集討論面板
+
+- 獨立開關「留言板右側顯示 Bangumi 單集討論」，不需開啟同步或登入 Token 即可匿名瀏覽對應集數的 Bangumi 討論。
+- 寬螢幕時在動畫瘋留言板右側並排顯示，較窄視窗時自動切換為上下排列，並跟隨動畫瘋深色／淺色主題。
+- 支援熱門／最新／最早排序、樓中樓回覆展開、集數切換、內嵌「校正配對」（與進度同步共用對照表）、BBCode 與 `[mask]` 點擊展開防雷遮罩。
+- 若已設定 Bangumi Personal Access Token，可直接點擊現有表情貼貼或按 `+` 挑選 12 種官方表情新增／切換／取消回應；點擊「前往留言」可直接開啟 Bangumi 原集討論頁發表留言。
+
 ## Build
 
 需要 Node.js 18 或更新版本，不需要安裝額外套件。
@@ -73,7 +89,7 @@ npm run build
 
 建置完成後，將 `dist/anigamer_kits.user.js` 匯入 Tampermonkey。產出的 userscript 已包含所有來源模組，不使用本機 `@require` 路徑。
 
-`npm run build` 也會用本機的 Chrome（headless）依建置結果重新產生 `img/setting_panel.png`，所以設定面板有變動時，README 的截圖會自動更新。截圖使用預設設定與動畫瘋深色主題的樣式，只在 bundle 變動時重新產生，畫面沒變就不會改寫檔案。找不到 Chrome 時會略過（可用 `CHROME_PATH` 指定路徑），CI 中也會略過。
+`npm run build` 也會用本機的 Chrome（headless）依建置結果重新產生 `img/setting_panel.png`，所以設定面板有變動時，README 的截圖會自動更新。截圖以所有功能開關勾選、其餘欄位使用預設值與動畫瘋深色主題的樣式產生，只在 bundle 或截圖腳本變動時重新產生，畫面沒變就不會改寫檔案。找不到 Chrome 時會略過（可用 `CHROME_PATH` 指定路徑），CI 中也會略過。
 
 本機開發時請修改專案根目錄的來源檔案，再重新執行 `npm run build`。請勿將根目錄的 `anigamer_kits.user.js` 直接匯入 Tampermonkey；該檔案是 bundle 入口，實際可安裝檔案位於 `dist/anigamer_kits.user.js`。
 

@@ -70,8 +70,9 @@ if (cachedHash.trim() === inputHash && existsSync(outputFile)) {
 }
 
 /**
- * A blank page that runs the real bundle with GM storage returning the defaults
- * (so no personal values such as the phone barcode end up in the image) and opens the panel.
+ * A blank page that runs the real bundle with every feature checkbox enabled and
+ * non-boolean settings returning their defaults (so no personal values such as the
+ * phone barcode end up in the image), then opens the panel.
  **/
 const harnessHtml = `<!doctype html>
 <html>
@@ -86,7 +87,7 @@ const harnessHtml = `<!doctype html>
   #settingBtn { transition: none !important; }
 </style>
 <script>
-  window.GM_getValue = (key, fallback) => fallback;
+  window.GM_getValue = (key, fallback) => (typeof fallback === 'boolean' ? true : fallback);
   window.GM_setValue = () => {};
   window.GM_xmlhttpRequest = () => {};
 </script>
