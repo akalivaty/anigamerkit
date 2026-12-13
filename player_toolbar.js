@@ -64,9 +64,9 @@ function switchToEpisode(sn) {
     }
     link.click();
 
-    const video = document.querySelector(EPISODE_POSTER_VIDEO_SELECTOR);
     const deadline = Date.now() + EPISODE_SWITCH_PLAY_TIMEOUT;
     const agreeUntilPlaying = () => {
+        const video = document.querySelector(EPISODE_POSTER_VIDEO_SELECTOR);
         if (Date.now() > deadline || getCurrentVideoSn() !== sn || (video && !video.paused)) {
             return;
         }

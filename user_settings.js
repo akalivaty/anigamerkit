@@ -72,7 +72,9 @@ const SETTINGS_SCHEMA = [
 
 function createFloatingButton(DEFAULT_SETTINGS) {
     const settingBtn = document.createElement('button');
+    settingBtn.type = 'button';
     settingBtn.id = 'settingBtn';
+    settingBtn.title = 'AniGamerKit 設定';
     settingBtn.textContent = '+';
     settingBtn.style.fontWeight = 'bold';
     settingBtn.style.position = 'fixed';
@@ -110,6 +112,8 @@ function toggleSettingsPanel(DEFAULT_SETTINGS) {
         // Drop the id now so a click during the fade-out opens a fresh panel
         settingPanel.removeAttribute('id');
         settingPanel.classList.remove('is-visible');
+        // Revert any unsaved slider preview when closing without Apply
+        applyDanmukuBoxOpacity(GM_getValue('danmukuBoxOpacity', DEFAULT_SETTINGS.danmukuBoxOpacity));
 
         setTimeout(() => {
             settingPanel.remove();
@@ -156,6 +160,7 @@ function createSettingsPanel(DEFAULT_SETTINGS, isDarkMode) {
     settingPanel.appendChild(optionContainer);
 
     const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
     applyBtn.textContent = 'Apply';
     applyBtn.className = 'anigamerkit-settings-apply';
 
@@ -212,7 +217,9 @@ function createOption(setting, isDarkMode) {
         inputBox.id = setting.input.id;
         inputBox.type = setting.input.type;
         inputBox.value = setting.input.value ?? '';
-        inputBox.placeholder = setting.input.placeholder;
+        if (setting.input.placeholder) {
+            inputBox.placeholder = setting.input.placeholder;
+        }
         inputBox.className = 'anigamerkit-settings-input';
         inputBox.autocomplete = 'off';
 
@@ -250,7 +257,15 @@ function createOption(setting, isDarkMode) {
         }
         if (setting.input.uppercase) {
             inputBox.addEventListener('input', () => {
-                inputBox.value = inputBox.value.toUpperCase();
+                const upper = inputBox.value.toUpperCase();
+                if (upper !== inputBox.value) {
+                    const start = inputBox.selectionStart;
+                    const end = inputBox.selectionEnd;
+                    inputBox.value = upper;
+                    if (start !== null && end !== null) {
+                        inputBox.setSelectionRange(start, end);
+                    }
+                }
             });
         }
 
@@ -271,7 +286,7 @@ function saveOption(control, DEFAULT_SETTINGS) {
     const inputSetting = setting.input;
     const previousValue = GM_getValue(inputSetting.key, DEFAULT_SETTINGS[inputSetting.key]);
     const rawValue = inputBox.value.trim();
-    let value = rawValue || previousValue;
+    let value = rawValue;
 
     if (inputSetting.type === 'number' || inputSetting.type === 'range') {
         const numericValue = Number(rawValue);

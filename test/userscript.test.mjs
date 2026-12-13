@@ -429,12 +429,350 @@ test('quiz answer result reports wrong answers, errors and the gift', async () =
   const { getQuizAnswerResult } = await loadFunctions('daily_quiz.js', ['getQuizAnswerResult'], { DOMParser });
 
   assert.deepEqual({ ...getQuizAnswerResult({ error: 1, msg: '答題錯誤' }) }, {
-    correct: false, message: '很遺憾答錯囉！可以再答一次，或先上動畫瘋粉絲團找答案喔！'
+    correct: false,
+    message: '很遺憾答錯囉！一天僅限答題一次，明天再接再厲！',
+    attemptUsed: true
   });
   assert.deepEqual({ ...getQuizAnswerResult({ error: 1, msg: '今日已經答過題目了' }) }, {
-    correct: false, message: '今日已經答過題目了'
+    correct: false,
+    message: '今日已經答過題目了',
+    attemptUsed: true
+  });
+  assert.deepEqual({ ...getQuizAnswerResult({ error: 1, msg: '很抱歉！本題目已超過時效！' }) }, {
+    correct: false,
+    message: '很抱歉！本題目已超過時效！',
+    attemptUsed: false
+  });
+  assert.deepEqual({ ...getQuizAnswerResult({ error: 1, msg: '<b>錯誤</b>' }) }, {
+    correct: false,
+    message: '錯誤',
+    attemptUsed: false
+  });
+  assert.deepEqual({ ...getQuizAnswerResult({}) }, {
+    correct: false,
+    message: '答題失敗',
+    attemptUsed: false
+  });
+  assert.deepEqual({ ...getQuizAnswerResult({ ok: 1 }) }, {
+    correct: true,
+    message: '恭喜答對！',
+    attemptUsed: true
   });
   assert.deepEqual({ ...getQuizAnswerResult({ gift: '<b>巴幣 10</b>' }) }, {
-    correct: true, message: '恭喜答對！巴幣 10'
+    correct: true,
+    message: '恭喜答對！巴幣 10',
+    attemptUsed: true
   });
+});
+
+test('buildQuizAiSearchUrl builds a Google AI Mode query with game, question and options', async () => {
+  class DOMParser {
+    parseFromString(html) {
+      return { body: { textContent: html.replace(/<[^>]*>/g, '') } };
+    }
+  }
+  const { buildQuizAiSearchUrl } = await loadFunctions('daily_quiz.js', ['buildQuizAiSearchUrl'], { DOMParser });
+
+  const searchUrl = new URL(buildQuizAiSearchUrl({
+    game: '<b>灌籃高手</b>',
+    question: '流川楓的號碼是下列何者？',
+    a1: '7',
+    a2: '11',
+    a3: '23',
+    a4: '59'
+  }));
+
+  assert.equal(`${searchUrl.origin}${searchUrl.pathname}`, 'https://www.google.com/search');
+  assert.equal(searchUrl.searchParams.get('udm'), '50');
+  assert.equal(
+    searchUrl.searchParams.get('q'),
+    '作品：灌籃高手 流川楓的號碼是下列何者？ 選項：1. 7 2. 11 3. 23 4. 59'
+  );
+});
+
+test('daily quiz allows answering only once, links to Google AI Mode, and hides button after answering', async () => {
+  class DOMParser {
+    parseFromString(html) {
+      return { body: { textContent: html.replace(/<[^>]*>/g, '') } };
+    }
+  }
+  class FakeFormData {
+    constructor() { this.entries = []; }
+    append(key, value) { this.entries.push([key, value]); }
+  }
+  const makeEl = (tag) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      children: [],
+      classList: {
+        add: (c) => classes.add(c),
+        toggle: (c, force) => (force ? classes.add(c) : classes.delete(c)),
+        contains: (c) => classes.has(c)
+      },
+      addEventListener(type, fn) {
+        listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+      },
+      dispatch(type) {
+        for (const fn of listeners.get(type) ?? []) fn();
+      },
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(node) { this.children.push(node); return node; },
+      replaceChildren(...nodes) { this.children = [...nodes]; },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.dispatch('close'); },
+      remove() { this.removed = true; }
+    };
+    return el;
+  };
+
+  let dialog = null;
+  const triggerButton = makeEl('button');
+  const document = {
+    createElement: (tag) => {
+      const el = makeEl(tag);
+      if (tag === 'dialog') dialog = el;
+      return el;
+    },
+    getElementById: () => triggerButton,
+    body: { appendChild: () => {} }
+  };
+
+  const store = new Map();
+  let fetchCalls = 0;
+  let resolveFetch;
+  const fetch = () => {
+    fetchCalls += 1;
+    return new Promise((resolve) => {
+      resolveFetch = () => resolve({
+        ok: true,
+        json: async () => ({ error: 1, msg: '答題錯誤' })
+      });
+    });
+  };
+
+  const { showDailyQuizDialog } = await loadFunctions(
+    'daily_quiz.js',
+    ['showDailyQuizDialog'],
+    {
+      DOMParser,
+      FormData: FakeFormData,
+      document,
+      fetch,
+      GM_getValue: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+      GM_setValue: (key, value) => store.set(key, value),
+      getCookie: () => null,
+      isCookieFlagEnabled: () => false
+    }
+  );
+
+  showDailyQuizDialog({
+    game: 'Test',
+    question: 'Q?',
+    userid: 'tester',
+    a1: 'A',
+    a2: 'B',
+    a3: 'C',
+    a4: 'D',
+    token: 'tok'
+  }, triggerButton);
+
+  const aiLinkEl = dialog.children[3];
+  const optionsContainer = dialog.children[4];
+  const resultEl = dialog.children[5];
+  const actionsContainer = dialog.children[6];
+
+  // Google AI Mode link sits right below the question text and opens in a new tab
+  assert.equal(aiLinkEl.tagName, 'A');
+  assert.equal(aiLinkEl.target, '_blank');
+  assert.equal(aiLinkEl.rel, 'noopener noreferrer');
+  assert.equal(new URL(aiLinkEl.href).searchParams.get('udm'), '50');
+
+  // Only the close action exists (no retry button)
+  assert.deepEqual(actionsContainer.children.map((btn) => btn.textContent), ['關閉']);
+
+  // Click an option twice before the request resolves — only one request is sent
+  optionsContainer.children[0].dispatch('click');
+  optionsContainer.children[1].dispatch('click');
+  assert.equal(fetchCalls, 1);
+  assert.equal(optionsContainer.children.every((btn) => btn.disabled), true);
+
+  resolveFetch();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(resultEl.hidden, false);
+  assert.equal(resultEl.textContent, '很遺憾答錯囉！一天僅限答題一次，明天再接再厲！');
+  assert.deepEqual(actionsContainer.children.map((btn) => btn.textContent), ['關閉']);
+  // Floating quiz button is removed and today's date is persisted
+  assert.equal(triggerButton.removed, true);
+  assert.match(store.get('dailyQuizAnsweredDate'), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('createDailyQuizButton stays hidden once answered today or when not logged in', async () => {
+  class DOMParser {
+    parseFromString(html) {
+      return { body: { textContent: html.replace(/<[^>]*>/g, '') } };
+    }
+  }
+  const setup = async ({ storedDate = '', apiResponse = null } = {}) => {
+    const store = new Map(storedDate ? [['dailyQuizAnsweredDate', storedDate]] : []);
+    const appended = [];
+    const document = {
+      createElement: () => ({
+        addEventListener() {},
+        remove() { this.removed = true; }
+      }),
+      body: { appendChild: (el) => appended.push(el) }
+    };
+    let fetchCalls = 0;
+    const fetch = async () => {
+      fetchCalls += 1;
+      return { ok: true, json: async () => apiResponse };
+    };
+    const fns = await loadFunctions('daily_quiz.js', ['createDailyQuizButton', 'getTaipeiDateKey'], {
+      DOMParser,
+      document,
+      fetch,
+      window: { location: { protocol: 'https:', origin: 'https://ani.gamer.com.tw' } },
+      GM_getValue: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+      GM_setValue: (key, value) => store.set(key, value)
+    });
+    return { ...fns, store, appended, getFetchCalls: () => fetchCalls };
+  };
+
+  // Already recorded today: neither creates the button nor calls the API
+  const today = (await setup()).getTaipeiDateKey();
+  const cached = await setup({ storedDate: today });
+  cached.createDailyQuizButton();
+  assert.equal(cached.appended.length, 0);
+  assert.equal(cached.getFetchCalls(), 0);
+
+  // Server reports already answered today: removes button and saves today's date
+  const answered = await setup({
+    apiResponse: { error: 1, msg: '今日已經答過題目了，一天僅限一次機會' }
+  });
+  answered.createDailyQuizButton();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(answered.appended[0].removed, true);
+  assert.equal(answered.store.get('dailyQuizAnsweredDate'), today);
+
+  // Server reports not signed in: removes button without marking today answered
+  const guest = await setup({
+    apiResponse: { error: 1, nologin: 1, msg: '請先登入' }
+  });
+  guest.createDailyQuizButton();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(guest.appended[0].removed, true);
+  assert.equal(guest.store.has('dailyQuizAnsweredDate'), false);
+});
+
+test('saveOption allows clearing text settings while keeping fallback for invalid numbers', async () => {
+  const store = new Map([
+    ['phoneBarcode', '/OLD1234'],
+    ['skipDuration', 89]
+  ]);
+  const { saveOption } = await loadFunctions('user_settings.js', ['saveOption'], {
+    GM_getValue: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+    GM_setValue: (key, value) => store.set(key, value)
+  });
+
+  const defaults = { enableAutoInputPaymentInfo: true, phoneBarcode: '', enableSkipVideo: true, skipDuration: 89 };
+  const barcodeInput = { value: '   ' };
+  saveOption({
+    setting: { key: 'enableAutoInputPaymentInfo', input: { key: 'phoneBarcode', type: 'text', uppercase: true } },
+    checkBox: { checked: true },
+    inputBox: barcodeInput
+  }, defaults);
+  assert.equal(store.get('phoneBarcode'), '');
+  assert.equal(barcodeInput.value, '');
+
+  const skipInput = { value: 'abc' };
+  saveOption({
+    setting: { key: 'enableSkipVideo', input: { key: 'skipDuration', type: 'number', min: 1 } },
+    checkBox: { checked: true },
+    inputBox: skipInput
+  }, defaults);
+  assert.equal(store.get('skipDuration'), 89);
+  assert.equal(skipInput.value, 89);
+});
+
+test('getCookie returns the first value even when duplicate cookie names exist', async () => {
+  const { getCookie } = await loadFunctions('utils.js', ['getCookie'], {
+    document: { cookie: 'ANIME_dark_theme=1; other=x; ANIME_dark_theme=0' }
+  });
+
+  assert.equal(getCookie('ANIME_dark_theme'), '1');
+  assert.equal(getCookie('other'), 'x');
+  assert.equal(getCookie('missing'), null);
+});
+
+test('skipVideo ignores unloaded videos with NaN duration and invalid skip values', async () => {
+  const video = { duration: Number.NaN, currentTime: 10 };
+  const document = { querySelector: () => video };
+  const { skipVideo } = await loadFunctions('utils.js', ['skipVideo'], { document });
+  const event = {
+    code: 'Digit1',
+    shiftKey: true,
+    target: { tagName: 'DIV' },
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {}
+  };
+
+  skipVideo(event, 89);
+  assert.equal(video.currentTime, 10);
+
+  video.duration = 1400;
+  skipVideo(event, 'invalid');
+  assert.equal(video.currentTime, 10);
+});
+
+test('danmuku ignores modified Tab and Enter outside its own input box', async () => {
+  let prevented = false;
+  let sendClicks = 0;
+  const document = {
+    body: {},
+    documentElement: {},
+    querySelector: (selector) => {
+      if (selector === '#danmutxt') return { value: '' };
+      if (selector === '.danmu-send_btn') return { click: () => { sendClicks += 1; } };
+      return null;
+    }
+  };
+  const { toggleDanmukuBox, listenDanmuku } = await loadFunctions(
+    'danmuku.js',
+    ['toggleDanmukuBox', 'listenDanmuku'],
+    {
+      document,
+      hasCommandModifier: (e) => Boolean(e.ctrlKey || e.metaKey || e.altKey),
+      isEditableTarget: () => false
+    }
+  );
+
+  const tabEvent = (extra) => ({
+    key: 'Tab',
+    target: document.body,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+    ...extra
+  });
+
+  toggleDanmukuBox(tabEvent({ shiftKey: true }));
+  toggleDanmukuBox(tabEvent({ ctrlKey: true }));
+  assert.equal(prevented, false);
+
+  listenDanmuku({
+    key: 'Enter',
+    target: { id: 'other-input', value: 'hello' },
+    preventDefault() { prevented = true; },
+    stopPropagation() {}
+  });
+  assert.equal(prevented, false);
+  assert.equal(sendClicks, 0);
 });

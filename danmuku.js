@@ -4,7 +4,7 @@ let danmukuBox;
 let isComposing = false;
 
 function toggleDanmukuBox(event) {
-    if (event.key !== 'Tab') {
+    if (event.key !== 'Tab' || event.shiftKey || hasCommandModifier(event)) {
         return;
     }
 
@@ -21,7 +21,7 @@ function toggleDanmukuBox(event) {
     }
 
     // Only prevent default Tab behavior when not in IME composition
-    if (!isComposing) {
+    if (!event.isComposing && !isComposing) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
@@ -47,6 +47,7 @@ function toggleDanmukuBox(event) {
 
         danmukuBox.addEventListener('compositionstart', () => { isComposing = true; });
         danmukuBox.addEventListener('compositionend', () => { isComposing = false; });
+        danmukuBox.addEventListener('blur', () => { isComposing = false; });
     }
 
     if (!attachDanmukuBoxToPlayer()) {
@@ -124,18 +125,15 @@ function attachDanmukuBoxToPlayer() {
 }
 
 function listenDanmuku(event) {
-    // During IME composition, do not trigger send.
-    if (event.isComposing || isComposing || event.keyCode === 229) {
+    // Only act on keys typed into our own input box, and never during IME composition
+    if (event.target?.id !== 'custom-input-box' || event.isComposing || isComposing || event.keyCode === 229) {
         return;
     }
 
     if (event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        const inputBox = document.querySelector('#custom-input-box');
-        if (!inputBox) {
-            return;
-        }
+        const inputBox = event.target;
 
         const danmuku = inputBox.value.trim();
         if (danmuku && sendDanmuku(danmuku)) {

@@ -115,6 +115,7 @@ function initializeEpisodePoster() {
         }).observe(video, { attributes: true, attributeFilter: ['poster'], attributeOldValue: true });
 
         video.addEventListener('playing', hide);
+        overlay.addEventListener('error', hide);
     });
 }
 
@@ -273,10 +274,13 @@ function downloadImageBlob(url) {
 async function convertImageToPng(blob) {
     const bitmap = await createImageBitmap(blob);
     const canvas = document.createElement('canvas');
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    canvas.getContext('2d').drawImage(bitmap, 0, 0);
-    bitmap.close();
+    try {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    } finally {
+        bitmap.close();
+    }
     return canvasToPng(canvas);
 }
 

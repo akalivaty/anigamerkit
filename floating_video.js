@@ -136,6 +136,7 @@ function initializeFloatingVideo(getWidthPercent = () => FLOATING_VIDEO_DEFAULT_
     let playerAspectRatio = 16 / 9;
     let originalPlayerLayoutStyles = null;
     let interactionControls = [];
+    let cancelPointerInteraction = null;
     // True once the user resized this floating session by hand; window resizes then keep that size
     let hasManualSize = false;
 
@@ -180,6 +181,8 @@ function initializeFloatingVideo(getWidthPercent = () => FLOATING_VIDEO_DEFAULT_
         if (!isFloating || !playerElement || event.button !== 0) {
             return;
         }
+        cancelPointerInteraction?.();
+
         const requiresDragThreshold = mode === 'move';
         let isActivated = !requiresDragThreshold;
         if (isActivated) {
@@ -192,8 +195,22 @@ function initializeFloatingVideo(getWidthPercent = () => FLOATING_VIDEO_DEFAULT_
         const startX = event.clientX;
         const startY = event.clientY;
 
+        const cleanup = () => {
+            window.removeEventListener('pointermove', handlePointerMove, true);
+            window.removeEventListener('pointerup', finishPointerInteraction, true);
+            window.removeEventListener('pointercancel', finishPointerInteraction, true);
+            playerElement?.classList.remove('is-dragging');
+            if (cancelPointerInteraction === cleanup) {
+                cancelPointerInteraction = null;
+            }
+        };
+
         const handlePointerMove = (moveEvent) => {
             if (moveEvent.pointerId !== pointerId) {
+                return;
+            }
+            if (!isFloating) {
+                cleanup();
                 return;
             }
             const deltaX = moveEvent.clientX - startX;
@@ -224,19 +241,20 @@ function initializeFloatingVideo(getWidthPercent = () => FLOATING_VIDEO_DEFAULT_
             if (finishEvent.pointerId !== pointerId) {
                 return;
             }
-            window.removeEventListener('pointermove', handlePointerMove, true);
-            window.removeEventListener('pointerup', finishPointerInteraction, true);
-            window.removeEventListener('pointercancel', finishPointerInteraction, true);
-            playerElement.classList.remove('is-dragging');
+            cleanup();
 
             if (isActivated) {
                 finishEvent.preventDefault();
                 finishEvent.stopPropagation();
                 if (finishEvent.type === 'pointerup') {
-                    playerElement.addEventListener('click', (clickEvent) => {
+                    const targetPlayer = playerElement;
+                    const suppressClick = (clickEvent) => {
                         clickEvent.preventDefault();
                         clickEvent.stopPropagation();
-                    }, { capture: true, once: true });
+                    };
+                    targetPlayer.addEventListener('click', suppressClick, { capture: true, once: true });
+                    // If pointerup happened outside the player no click follows; drop the listener so the next real click works
+                    setTimeout(() => targetPlayer.removeEventListener('click', suppressClick, true), 0);
                 }
                 if (mode === 'resize') {
                     hasManualSize = true;
@@ -244,6 +262,7 @@ function initializeFloatingVideo(getWidthPercent = () => FLOATING_VIDEO_DEFAULT_
             }
         };
 
+        cancelPointerInteraction = cleanup;
         window.addEventListener('pointermove', handlePointerMove, true);
         window.addEventListener('pointerup', finishPointerInteraction, true);
         window.addEventListener('pointercancel', finishPointerInteraction, true);
@@ -271,6 +290,7 @@ function initializeFloatingVideo(getWidthPercent = () => FLOATING_VIDEO_DEFAULT_
             return;
         }
 
+        cancelPointerInteraction?.();
         isFloating = false;
         if (placeholder && observer) {
             observer.unobserve(placeholder);

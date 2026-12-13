@@ -413,8 +413,32 @@ function injectStyles() {
         }
 
         .anigamerkit-quiz-question {
-            margin: 12px 0;
+            margin: 12px 0 8px;
             line-height: 1.6;
+        }
+
+        .anigamerkit-quiz-ai-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            margin: 0 0 12px;
+            padding: 4px 10px;
+            border: 1px solid rgba(64, 195, 221, 0.55);
+            border-radius: 999px;
+            color: rgb(32, 148, 173);
+            font-size: 13px;
+            text-decoration: none;
+        }
+
+        .anigamerkit-quiz-ai-link:hover,
+        .anigamerkit-quiz-ai-link:focus-visible {
+            border-color: rgb(64, 195, 221);
+            background-color: rgba(64, 195, 221, 0.14);
+            outline: none;
+        }
+
+        .anigamerkit-quiz-dialog.is-dark .anigamerkit-quiz-ai-link {
+            color: rgb(110, 214, 235);
         }
 
         .anigamerkit-quiz-options {
@@ -705,14 +729,15 @@ function skipVideo(event, duration) {
     }
 
     const video = document.querySelector('video');
-    if (!video || video.duration <= 10) {
+    const seconds = parseInt(duration, 10);
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 10 || !Number.isFinite(seconds)) {
         return;
     }
 
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
-    video.currentTime += parseInt(duration, 10);
+    video.currentTime += seconds;
 }
 
 function autoInputPaymentInfo(phoneBarcode = null) {
@@ -789,15 +814,20 @@ function showFloatingMessage(message, duration = 2000, position = 'bottom-center
             msg.style.left = '5%';
             msg.style.transform = 'none';
             break;
-        case 'video-bottom-right':
+        case 'video-bottom-right': {
             const video = document.querySelector('video');
             if (video) {
                 const videoRect = video.getBoundingClientRect();
-                msg.style.top = `${videoRect.bottom - msg.offsetHeight - 20}px`;
-                msg.style.left = `${videoRect.right - msg.offsetWidth - 20}px`;
+                msg.style.top = `${Math.max(0, videoRect.bottom - msg.offsetHeight - 20)}px`;
+                msg.style.left = `${Math.max(0, videoRect.right - msg.offsetWidth - 20)}px`;
                 msg.style.transform = 'none';
+                break;
             }
+            msg.style.bottom = '20px';
+            msg.style.left = '50%';
+            msg.style.transform = 'translateX(-50%)';
             break;
+        }
         default:
             msg.style.bottom = '20px';
             msg.style.left = '50%';
@@ -828,8 +858,8 @@ function showFloatingMessage(message, duration = 2000, position = 'bottom-center
 function getCookie(name) {
     const value = `; ${document.cookie}`;
     const parts = value.split(`; ${name}=`);
-    if (parts.length === 2) {
-        return parts.pop().split(';').shift();
+    if (parts.length >= 2) {
+        return parts[1].split(';').shift();
     }
     return null;
 }
