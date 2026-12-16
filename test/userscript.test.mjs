@@ -463,6 +463,21 @@ test('buildQuizAiSearchUrl builds a Google AI Mode query with game, question and
   );
 });
 
+test('openQuizAiSearchTab falls back safely when GM_openInTab is unavailable and userscript grants it', async () => {
+  const { openQuizAiSearchTab } = await loadFunctions('daily_quiz.js', ['openQuizAiSearchTab']);
+  assert.equal(openQuizAiSearchTab('https://www.google.com/search?udm=50&q=test'), false);
+
+  const { openQuizAiSearchTab: openWithError } = await loadFunctions(
+    'daily_quiz.js',
+    ['openQuizAiSearchTab'],
+    { GM_openInTab: () => { throw new Error('blocked'); } }
+  );
+  assert.equal(openWithError('https://www.google.com/search?udm=50&q=test'), false);
+
+  const entrySource = await readFile(path.join(projectRoot, 'anigamer_kits.user.js'), 'utf8');
+  assert.match(entrySource, /^\/\/\s+@grant\s+GM_openInTab$/m);
+});
+
 test('daily quiz allows answering only once, links to Google AI Mode, and hides button after answering', async () => {
   class DOMParser {
     parseFromString(html) {
@@ -491,8 +506,8 @@ test('daily quiz allows answering only once, links to Google AI Mode, and hides 
       addEventListener(type, fn) {
         listeners.set(type, [...(listeners.get(type) ?? []), fn]);
       },
-      dispatch(type) {
-        for (const fn of listeners.get(type) ?? []) fn();
+      dispatch(type, event) {
+        for (const fn of listeners.get(type) ?? []) fn(event);
       },
       append(...nodes) { this.children.push(...nodes); },
       appendChild(node) { this.children.push(node); return node; },
@@ -517,6 +532,7 @@ test('daily quiz allows answering only once, links to Google AI Mode, and hides 
   };
 
   const store = new Map();
+  const openedTabs = [];
   let fetchCalls = 0;
   let resolveFetch;
   const fetch = () => {
@@ -539,6 +555,7 @@ test('daily quiz allows answering only once, links to Google AI Mode, and hides 
       fetch,
       GM_getValue: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
       GM_setValue: (key, value) => store.set(key, value),
+      GM_openInTab: (url, options) => openedTabs.push({ url, options: { ...options } }),
       getCookie: () => null,
       isCookieFlagEnabled: () => false
     }
@@ -560,11 +577,31 @@ test('daily quiz allows answering only once, links to Google AI Mode, and hides 
   const resultEl = dialog.children[5];
   const actionsContainer = dialog.children[6];
 
-  // Google AI Mode link sits right below the question text and opens in a new tab
+  // Google AI Mode link sits right below the question text and opens via GM_openInTab
   assert.equal(aiLinkEl.tagName, 'A');
   assert.equal(aiLinkEl.target, '_blank');
   assert.equal(aiLinkEl.rel, 'noopener noreferrer');
   assert.equal(new URL(aiLinkEl.href).searchParams.get('udm'), '50');
+
+  let prevented = false;
+  aiLinkEl.dispatch('click', { button: 0, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(openedTabs, [{ url: aiLinkEl.href, options: { active: true, insert: true } }]);
+
+  prevented = false;
+  aiLinkEl.dispatch('click', { button: 0, metaKey: true, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(openedTabs[1], { url: aiLinkEl.href, options: { active: false, insert: true } });
+
+  prevented = false;
+  aiLinkEl.dispatch('auxclick', { button: 1, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(openedTabs[2], { url: aiLinkEl.href, options: { active: false, insert: true } });
+
+  prevented = false;
+  aiLinkEl.dispatch('click', { button: 0, shiftKey: true, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false);
+  assert.equal(openedTabs.length, 3);
 
   // Only the close action exists (no retry button)
   assert.deepEqual(actionsContainer.children.map((btn) => btn.textContent), ['關閉']);

@@ -12,6 +12,7 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
 // @connect      bahamut.com.tw
 // @connect      api.bgm.tv
 // @connect      next.bgm.tv

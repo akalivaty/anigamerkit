@@ -65,6 +65,27 @@ function buildQuizAiSearchUrl(question) {
 }
 
 /**
+ * Open Google AI Mode via GM_openInTab so the browser creates a fresh tab
+ * (Sec-Fetch-Site: none) instead of a cross-site navigation from ani.gamer.com.tw,
+ * avoiding Google AI Mode's cross-site "malicious query" confirmation prompt.
+ * @param {string} url
+ * @param {boolean} [active=true]
+ * @returns {boolean}
+ **/
+function openQuizAiSearchTab(url, active = true) {
+    if (typeof GM_openInTab !== 'function') {
+        return false;
+    }
+    try {
+        GM_openInTab(url, { active, insert: true });
+        return true;
+    } catch (error) {
+        console.error('Failed to open quiz AI search tab:', error);
+        return false;
+    }
+}
+
+/**
  * @param {Object} response - animeAnsQuestion.php result
  * @returns {{ correct: boolean, message: string, attemptUsed: boolean }}
  **/
@@ -208,6 +229,23 @@ function showDailyQuizDialog(question, triggerButton = null) {
     aiSearch.target = '_blank';
     aiSearch.rel = 'noopener noreferrer';
     aiSearch.textContent = 'Google AI 模式查詢 ↗';
+    aiSearch.addEventListener('click', (event) => {
+        const button = event?.button ?? 0;
+        if (button !== 0 || event?.shiftKey || event?.altKey) {
+            return;
+        }
+        if (openQuizAiSearchTab(aiSearch.href, !(event?.metaKey || event?.ctrlKey))) {
+            event?.preventDefault?.();
+        }
+    });
+    aiSearch.addEventListener('auxclick', (event) => {
+        if (event?.button !== 1) {
+            return;
+        }
+        if (openQuizAiSearchTab(aiSearch.href, false)) {
+            event?.preventDefault?.();
+        }
+    });
 
     const options = document.createElement('div');
     options.className = 'anigamerkit-quiz-options';
