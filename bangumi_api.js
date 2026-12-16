@@ -11,6 +11,7 @@ const BANGUMI_REQUEST_TIMEOUT = 15000;
 const BANGUMI_DATA_TIMEOUT = 30000;
 const BANGUMI_DATA_TTL_MS = 24 * 60 * 60 * 1000;
 const BANGUMI_DATA_CACHE_KEY = 'bangumiDataIndex';
+const BANGUMI_DATA_INDEX_VERSION = 2;
 
 const BANGUMI_COLLECTION_TYPE = {
     WISH: 1,
@@ -92,6 +93,7 @@ function getBangumiReactionSmileUrl(reactionValue) {
 }
 
 let bangumiDataIndexPromise = null;
+const bangumiSubjectRelationsCache = new Map();
 
 function getBangumiUserAgent() {
     const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version)
@@ -236,6 +238,26 @@ async function bangumiSearchSubjects(keyword, { token = '', limit = 10 } = {}) {
 async function bangumiGetSubject(subjectId, { token = '' } = {}) {
     const { data } = await bangumiRequest(`/v0/subjects/${encodeURIComponent(subjectId)}`, { token });
     return data;
+}
+
+/**
+ * Fetch related Bangumi subjects (e.g., 前传 / 续集) with in-memory session caching.
+ * @param {number} subjectId
+ * @param {{ token?: string, forceReload?: boolean }} [options]
+ * @returns {Promise<Array<Object>>}
+ **/
+async function bangumiGetSubjectRelations(subjectId, { token = '', forceReload = false } = {}) {
+    const id = Number(subjectId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        return [];
+    }
+    if (!forceReload && bangumiSubjectRelationsCache.has(id)) {
+        return bangumiSubjectRelationsCache.get(id);
+    }
+    const { data } = await bangumiRequest(`/v0/subjects/${encodeURIComponent(id)}/subjects`, { token });
+    const list = Array.isArray(data) ? data : [];
+    bangumiSubjectRelationsCache.set(id, list);
+    return list;
 }
 
 /**
@@ -420,6 +442,7 @@ async function bangumiUnlikeEpisodeComment(commentId, token) {
 function buildBangumiDataIndex(rawData, now = Date.now()) {
     const items = Array.isArray(rawData?.items) ? rawData.items : [];
     const byGamerId = Object.create(null);
+    const gamerIdLists = Object.create(null);
     const byTitle = Object.create(null);
     let itemCount = 0;
     let gamerCount = 0;
@@ -438,7 +461,10 @@ function buildBangumiDataIndex(rawData, now = Date.now()) {
                 const gamerId = String(site.id);
                 if (!(gamerId in byGamerId)) {
                     byGamerId[gamerId] = subjectId;
+                    gamerIdLists[gamerId] = [subjectId];
                     gamerCount += 1;
+                } else if (!gamerIdLists[gamerId].includes(subjectId)) {
+                    gamerIdLists[gamerId].push(subjectId);
                 }
             }
         }
@@ -456,8 +482,17 @@ function buildBangumiDataIndex(rawData, now = Date.now()) {
         }
     }
 
+    const byGamerIds = Object.create(null);
+    for (const [gamerId, ids] of Object.entries(gamerIdLists)) {
+        if (ids.length > 1) {
+            byGamerIds[gamerId] = ids;
+        }
+    }
+
     return {
+        version: BANGUMI_DATA_INDEX_VERSION,
         byGamerId: { ...byGamerId },
+        byGamerIds: { ...byGamerIds },
         byTitle: { ...byTitle },
         itemCount,
         gamerCount,
@@ -480,7 +515,12 @@ function getCachedBangumiDataIndex() {
  **/
 async function loadBangumiDataIndex({ forceRefresh = false } = {}) {
     const cached = getCachedBangumiDataIndex();
-    if (!forceRefresh && cached && (Date.now() - Number(cached.fetchedAt || 0)) < BANGUMI_DATA_TTL_MS) {
+    if (
+        !forceRefresh
+        && cached
+        && cached.version === BANGUMI_DATA_INDEX_VERSION
+        && (Date.now() - Number(cached.fetchedAt || 0)) < BANGUMI_DATA_TTL_MS
+    ) {
         return cached;
     }
 

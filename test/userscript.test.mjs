@@ -1052,8 +1052,10 @@ test('bundled userscript includes Bangumi modules and @connect directives', asyn
   assert.match(bundled, /^\/\/\s+@connect\s+cdn\.jsdelivr\.net$/m);
   assert.match(bundled, /^\/\/\s+@connect\s+unpkg\.com$/m);
   assert.match(bundled, /function bangumiGetMe\(/);
+  assert.match(bundled, /function bangumiGetSubjectRelations\(/);
   assert.match(bundled, /function bangumiGetEpisodeComments\(/);
   assert.match(bundled, /function bangumiLikeEpisodeComment\(/);
+  assert.match(bundled, /function resolveBangumiEpisodeWithSeasons\(/);
   assert.match(bundled, /function initializeBangumiSync\(/);
   assert.match(bundled, /function initializeBangumiComments\(/);
   assert.match(bundled, /function openBangumiSettingsDialog\(/);
@@ -1299,4 +1301,399 @@ test('mountBangumiCommentsLayout wraps commend-title and #w-post-box side-by-sid
   const panelAgain = mountBangumiCommentsLayout(commendTitle, postBox, fakeDoc);
   assert.equal(panelAgain, panel);
   assert.equal(root.children.length, 1);
+});
+
+test('buildBangumiDataIndex tracks multi-subject gamer IDs and bangumiGetSubjectRelations caches results', async () => {
+  const requests = [];
+  const { buildBangumiDataIndex, bangumiGetSubjectRelations } = await loadFunctions(
+    'bangumi_api.js',
+    ['buildBangumiDataIndex', 'bangumiGetSubjectRelations'],
+    {
+      GM_info: { script: { version: '1.7.2' } },
+      GM_xmlhttpRequest(opts) {
+        requests.push(opts);
+        opts.onload({
+          status: 200,
+          responseText: JSON.stringify([{ id: 599001, type: 2, relation: '续集', name_cn: '第二季' }])
+        });
+      }
+    }
+  );
+
+  const index = buildBangumiDataIndex({
+    items: [
+      {
+        title: '野生のラスボスが現れた！',
+        sites: [
+          { site: 'bangumi', id: '509355' },
+          { site: 'gamer', id: '138001' }
+        ]
+      },
+      {
+        title: '野生のラスボスが現れた！ 第2期',
+        sites: [
+          { site: 'bangumi', id: '599001' },
+          { site: 'gamer', id: '138001' }
+        ]
+      }
+    ]
+  }, 1700000000000);
+
+  assert.equal(index.byGamerId['138001'], 509355);
+  assert.deepEqual(Array.from(index.byGamerIds['138001']), [509355, 599001]);
+
+  const rel1 = await bangumiGetSubjectRelations(509355);
+  const rel2 = await bangumiGetSubjectRelations(509355);
+  assert.equal(rel1.length, 1);
+  assert.equal(rel2.length, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, 'https://api.bgm.tv/v0/subjects/509355/subjects');
+
+  await bangumiGetSubjectRelations(509355, { forceReload: true });
+  assert.equal(requests.length, 2);
+});
+
+test('hasExplicitSeasonInTitle and readAniGamerSeasonEpisodeNumbers parse titles and season lists', async () => {
+  const { hasExplicitSeasonInTitle, readAniGamerSeasonEpisodeNumbers } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['hasExplicitSeasonInTitle', 'readAniGamerSeasonEpisodeNumbers']
+  );
+
+  assert.equal(hasExplicitSeasonInTitle('野生的大魔王出現了！'), false);
+  assert.equal(hasExplicitSeasonInTitle('葬送的芙莉蓮'), false);
+  assert.equal(hasExplicitSeasonInTitle('86－不存在的戰區－'), false);
+  assert.equal(hasExplicitSeasonInTitle('鬼滅之刃 柱訓練篇'), false);
+
+  assert.equal(hasExplicitSeasonInTitle('野生的大魔王出現了！ 第二季'), true);
+  assert.equal(hasExplicitSeasonInTitle('咒術迴戰 第2季'), true);
+  assert.equal(hasExplicitSeasonInTitle('SPY×FAMILY Season 2'), true);
+  assert.equal(hasExplicitSeasonInTitle('無職轉生 第二季 Part 2'), true);
+  assert.equal(hasExplicitSeasonInTitle('進擊的巨人 The Final Season'), true);
+  assert.equal(hasExplicitSeasonInTitle('OVERLORD IV'), true);
+  assert.equal(hasExplicitSeasonInTitle('作品名稱 後半'), true);
+
+  const makeLink = (sn, text, parentList, directText = null) => ({
+    dataset: { aniVideoSn: String(sn) },
+    textContent: text,
+    childNodes: directText !== null ? [{ nodeType: 3, textContent: directText }] : [],
+    closest: (sel) => (sel === 'ul' ? parentList : null)
+  });
+
+  const mainUl = { links: [], querySelectorAll: () => mainUl.links };
+  const ovaUl = { links: [], querySelectorAll: () => ovaUl.links };
+  mainUl.links.push(
+    makeLink(101, '13', mainUl),
+    makeLink(102, '14上次觀看', mainUl, '14'),
+    makeLink(103, '15', mainUl),
+    makeLink(104, '15.5', mainUl)
+  );
+  ovaUl.links.push(makeLink(201, '1', ovaUl), makeLink(202, 'OVA', ovaUl));
+
+  const fakeDoc = {
+    querySelectorAll: () => [...mainUl.links, ...ovaUl.links]
+  };
+
+  assert.deepEqual(Array.from(readAniGamerSeasonEpisodeNumbers(fakeDoc, '102')), [13, 14, 15]);
+});
+
+test('resolveBangumiEpisodeWithSeasons handles merged multi-season AniGamer entries (reset, continuous, 3 seasons, movie bridge)', async () => {
+  const {
+    resolveBangumiEpisodeWithSeasons,
+    parseAnimeTitleAndEpisode,
+    hasExplicitSeasonInTitle,
+    getAniGamerDisplayEpisodeNumber
+  } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    [
+      'resolveBangumiEpisodeWithSeasons',
+      'parseAnimeTitleAndEpisode',
+      'hasExplicitSeasonInTitle',
+      'getAniGamerDisplayEpisodeNumber'
+    ]
+  );
+
+  const makeEpisodes = (subjectId, start, count, { epStart = 1, spSorts = [] } = {}) => {
+    const list = [];
+    for (let i = 0; i < count; i += 1) {
+      list.push({
+        episode: {
+          id: subjectId * 1000 + i + 1,
+          type: 0,
+          sort: start + i,
+          ep: epStart + i,
+          name_cn: `第${start + i}話`
+        },
+        type: 0
+      });
+    }
+    for (const spSort of spSorts) {
+      list.push({
+        episode: {
+          id: subjectId * 1000 + 900 + Math.round(spSort * 10),
+          type: 1,
+          sort: spSort,
+          ep: 0,
+          name_cn: `特別篇 ${spSort}`
+        },
+        type: 0
+      });
+    }
+    return list;
+  };
+
+  // Scenario A1: AniGamer merged 1..24, Bangumi split S1(1..12) + S2(1..12) + un-aired S3(0 eps)
+  const bundlesA1 = new Map([
+    [509355, { subject: { id: 509355, name_cn: '野生的大魔王出现了！', platform: 'TV', date: '2025-10-01', eps: 12 }, episodes: makeEpisodes(509355, 1, 12) }],
+    [600002, { subject: { id: 600002, name_cn: '野生的大魔王出现了！ 第二季', platform: 'TV', date: '2026-10-01', eps: 12 }, episodes: makeEpisodes(600002, 1, 12, { spSorts: [1.5] }) }],
+    [600003, { subject: { id: 600003, name_cn: '野生的大魔王出现了！ 第三季', platform: 'TV', date: '2028-01-01', eps: 0 }, episodes: [] }]
+  ]);
+  const relationsA1 = new Map([
+    [509355, [{ id: 600002, type: 2, relation: '续集' }]],
+    [600002, [{ id: 509355, type: 2, relation: '前传' }, { id: 600003, type: 2, relation: '续集' }]],
+    [600003, [{ id: 600002, type: 2, relation: '前传' }]]
+  ]);
+
+  const buildCtx = (rawTitle, aniSeasonEpisodes) => {
+    const parsed = parseAnimeTitleAndEpisode(rawTitle);
+    return {
+      ...parsed,
+      hasSeasonInTitle: hasExplicitSeasonInTitle(parsed.title),
+      aniSeasonEpisodes
+    };
+  };
+
+  const range1to24 = Array.from({ length: 24 }, (_, i) => i + 1);
+  const resEp24 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('野生的大魔王出現了！ [24]', range1to24),
+    { subjectId: 509355, offset: 0, source: 'bangumi-data-id', manual: false, candidateSubjectIds: [509355] },
+    {
+      loadBundle: async (id) => bundlesA1.get(id),
+      getRelations: async (id) => relationsA1.get(id) || []
+    }
+  );
+  assert.equal(resEp24.mode, 'multi-season');
+  assert.equal(resEp24.seasons.length, 2); // un-aired S3 skipped
+  assert.equal(resEp24.activeSeason.subject.id, 600002);
+  assert.equal(resEp24.matchedEpisode.episode.sort, 12);
+  assert.equal(resEp24.offset, -12);
+  assert.equal(getAniGamerDisplayEpisodeNumber(resEp24.matchedEpisode.episode, resEp24.offset), 24);
+
+  // Also works for decimal special episode [13.5] -> S2 SP 1.5
+  const resEp13_5 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('野生的大魔王出現了！ [13.5]', range1to24),
+    { subjectId: 509355, offset: 0, source: 'bangumi-data-id', manual: false, candidateSubjectIds: [509355] },
+    {
+      loadBundle: async (id) => bundlesA1.get(id),
+      getRelations: async (id) => relationsA1.get(id) || []
+    }
+  );
+  assert.equal(resEp13_5.activeSeason.subject.id, 600002);
+  assert.equal(resEp13_5.matchedEpisode.episode.sort, 1.5);
+
+  // Even while watching ep [5], since title has no season and aniMaxEp(24) > bgmMaxSort(12), both seasons are organized
+  const resEp5 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('野生的大魔王出現了！ [5]', range1to24),
+    { subjectId: 509355, offset: 0, source: 'bangumi-data-id', manual: false, candidateSubjectIds: [509355] },
+    {
+      loadBundle: async (id) => bundlesA1.get(id),
+      getRelations: async (id) => relationsA1.get(id) || []
+    }
+  );
+  assert.equal(resEp5.seasons.length, 2);
+  assert.equal(resEp5.activeSeason.subject.id, 509355);
+  assert.equal(resEp5.matchedEpisode.episode.sort, 5);
+  assert.equal(getAniGamerDisplayEpisodeNumber(resEp5.seasons[1].episodes[0].episode, resEp5.seasons[1].autoOffset), 13);
+
+  // Scenario A2: Bangumi S2 uses continuous sort 13..24
+  const bundlesA2 = new Map([
+    [701, { subject: { id: 701, name_cn: '續編測試 S1', platform: 'TV', date: '2024-01-01', eps: 12 }, episodes: makeEpisodes(701, 1, 12) }],
+    [702, { subject: { id: 702, name_cn: '續編測試 S2', platform: 'TV', date: '2024-07-01', eps: 12 }, episodes: makeEpisodes(702, 13, 12, { epStart: 13 }) }]
+  ]);
+  const relationsA2 = new Map([
+    [701, [{ id: 702, type: 2, relation: '续集' }]],
+    [702, [{ id: 701, type: 2, relation: '前传' }]]
+  ]);
+  const resA2 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('續編測試 [24]', range1to24),
+    { subjectId: 701, offset: 0, source: 'search', manual: false, candidateSubjectIds: [701] },
+    {
+      loadBundle: async (id) => bundlesA2.get(id),
+      getRelations: async (id) => relationsA2.get(id) || []
+    }
+  );
+  assert.equal(resA2.activeSeason.subject.id, 702);
+  assert.equal(resA2.matchedEpisode.episode.sort, 24);
+  assert.equal(resA2.offset, 0);
+  assert.equal(getAniGamerDisplayEpisodeNumber(resA2.matchedEpisode.episode, resA2.offset), 24);
+
+  // Scenario A3: Movie bridge (S1 -> Movie -> S2) skips Movie without shifting S2 numbering
+  const bundlesBridge = new Map([
+    [801, { subject: { id: 801, name_cn: '橋接測試 S1', platform: 'TV', date: '2023-01-01', eps: 12 }, episodes: makeEpisodes(801, 1, 12) }],
+    [802, { subject: { id: 802, name_cn: '橋接測試 劇場版', platform: '剧场版', date: '2023-10-01', eps: 1 }, episodes: makeEpisodes(802, 1, 1) }],
+    [803, { subject: { id: 803, name_cn: '橋接測試 S2', platform: 'TV', date: '2024-04-01', eps: 12 }, episodes: makeEpisodes(803, 1, 12) }]
+  ]);
+  const relationsBridge = new Map([
+    [801, [{ id: 802, type: 2, relation: '续集' }]],
+    [802, [{ id: 801, type: 2, relation: '前传' }, { id: 803, type: 2, relation: '续集' }]],
+    [803, [{ id: 802, type: 2, relation: '前传' }]]
+  ]);
+  const resBridge = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('橋接測試 [13]', range1to24),
+    { subjectId: 801, offset: 0, source: 'search', manual: false, candidateSubjectIds: [801] },
+    {
+      loadBundle: async (id) => bundlesBridge.get(id),
+      getRelations: async (id) => relationsBridge.get(id) || []
+    }
+  );
+  assert.deepEqual(Array.from(resBridge.seasons, (s) => s.subject.id), [801, 803]);
+  assert.equal(resBridge.activeSeason.subject.id, 803);
+  assert.equal(resBridge.matchedEpisode.episode.sort, 1);
+  assert.equal(resBridge.offset, -12);
+});
+
+test('resolveBangumiEpisodeWithSeasons handles split AniGamer seasons (starting at 1 or S1_last+1) and respects manual bindings', async () => {
+  const {
+    resolveBangumiEpisodeWithSeasons,
+    parseAnimeTitleAndEpisode,
+    hasExplicitSeasonInTitle,
+    getAniGamerDisplayEpisodeNumber
+  } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    [
+      'resolveBangumiEpisodeWithSeasons',
+      'parseAnimeTitleAndEpisode',
+      'hasExplicitSeasonInTitle',
+      'getAniGamerDisplayEpisodeNumber'
+    ]
+  );
+
+  const makeEpisodes = (subjectId, start, count, { epStart = 1 } = {}) => (
+    Array.from({ length: count }, (_, i) => ({
+      episode: {
+        id: subjectId * 1000 + i + 1,
+        type: 0,
+        sort: start + i,
+        ep: epStart + i,
+        name_cn: `第${start + i}話`
+      },
+      type: 0
+    }))
+  );
+
+  const buildCtx = (rawTitle, aniSeasonEpisodes) => {
+    const parsed = parseAnimeTitleAndEpisode(rawTitle);
+    return {
+      ...parsed,
+      hasSeasonInTitle: hasExplicitSeasonInTitle(parsed.title),
+      aniSeasonEpisodes
+    };
+  };
+
+  // Scenario B1: AniGamer splits S2 starting at S1_last+1 (25..47), Bangumi S2 starts at 1..23 (with S3 sequel present)
+  const bundlesB1 = new Map([
+    [901, { subject: { id: 901, name_cn: '咒術 S1', platform: 'TV', date: '2020-10-01', eps: 24 }, episodes: makeEpisodes(901, 1, 24) }],
+    [902, { subject: { id: 902, name_cn: '咒術 S2', platform: 'TV', date: '2023-07-01', eps: 23 }, episodes: makeEpisodes(902, 1, 23) }],
+    [903, { subject: { id: 903, name_cn: '咒術 S3', platform: 'TV', date: '2026-01-01', eps: 12 }, episodes: makeEpisodes(903, 1, 12) }]
+  ]);
+  const relationsB1 = new Map([
+    [901, [{ id: 902, type: 2, relation: '续集' }]],
+    [902, [{ id: 901, type: 2, relation: '前传' }, { id: 903, type: 2, relation: '续集' }]],
+    [903, [{ id: 902, type: 2, relation: '前传' }]]
+  ]);
+
+  const resB1 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('咒術迴戰 第二季 [25]', Array.from({ length: 23 }, (_, i) => 25 + i)),
+    { subjectId: 902, offset: 0, source: 'bangumi-data-id', manual: false, candidateSubjectIds: [902] },
+    {
+      loadBundle: async (id) => bundlesB1.get(id),
+      getRelations: async (id) => relationsB1.get(id) || []
+    }
+  );
+  // Must stay on S2 (NOT jump to S3!) with autoOffset -24
+  assert.equal(resB1.mode, 'auto-offset');
+  assert.equal(resB1.activeSeason.subject.id, 902);
+  assert.equal(resB1.matchedEpisode.episode.sort, 1);
+  assert.equal(resB1.offset, -24);
+  assert.equal(getAniGamerDisplayEpisodeNumber(resB1.matchedEpisode.episode, resB1.offset), 25);
+
+  // Scenario B1 fallback: even without Bangumi prequel link, DOM aniMinEp=25 computes offset -24
+  const resB1NoPrequel = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('咒術迴戰 第二季 [26]', Array.from({ length: 23 }, (_, i) => 25 + i)),
+    { subjectId: 902, offset: 0, source: 'search', manual: false, candidateSubjectIds: [902] },
+    {
+      loadBundle: async (id) => bundlesB1.get(id),
+      getRelations: async () => []
+    }
+  );
+  assert.equal(resB1NoPrequel.activeSeason.subject.id, 902);
+  assert.equal(resB1NoPrequel.matchedEpisode.episode.sort, 2);
+  assert.equal(resB1NoPrequel.offset, -24);
+
+  // Scenario B2: AniGamer splits S2 starting at 1..12, Bangumi S2 continues sort 13..24 & ep 13..24
+  const bundlesB2 = new Map([
+    [911, { subject: { id: 911, name_cn: '分季續編 S1', platform: 'TV', date: '2024-01-01', eps: 12 }, episodes: makeEpisodes(911, 1, 12) }],
+    [912, { subject: { id: 912, name_cn: '分季續編 S2', platform: 'TV', date: '2024-07-01', eps: 12 }, episodes: makeEpisodes(912, 13, 12, { epStart: 13 }) }]
+  ]);
+  const relationsB2 = new Map([
+    [911, [{ id: 912, type: 2, relation: '续集' }]],
+    [912, [{ id: 911, type: 2, relation: '前传' }]]
+  ]);
+  const resB2 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('分季續編 第二季 [1]', Array.from({ length: 12 }, (_, i) => i + 1)),
+    { subjectId: 912, offset: 0, source: 'bangumi-data-id', manual: false, candidateSubjectIds: [912] },
+    {
+      loadBundle: async (id) => bundlesB2.get(id),
+      getRelations: async (id) => relationsB2.get(id) || []
+    }
+  );
+  assert.equal(resB2.mode, 'auto-offset');
+  assert.equal(resB2.activeSeason.subject.id, 912);
+  assert.equal(resB2.matchedEpisode.episode.sort, 13);
+  assert.equal(resB2.offset, 12);
+  assert.equal(getAniGamerDisplayEpisodeNumber(resB2.matchedEpisode.episode, resB2.offset), 1);
+
+  // Scenario B3: AniGamer S2 [25] accidentally matched Bangumi S1 (no prequel) -> walks sequel to S2 #1
+  const resB3 = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('咒術迴戰 第二季 [25]', Array.from({ length: 23 }, (_, i) => 25 + i)),
+    { subjectId: 901, offset: 0, source: 'search', manual: false, candidateSubjectIds: [901] },
+    {
+      loadBundle: async (id) => bundlesB1.get(id),
+      getRelations: async (id) => relationsB1.get(id) || []
+    }
+  );
+  assert.equal(resB3.activeSeason.subject.id, 902);
+  assert.equal(resB3.matchedEpisode.episode.sort, 1);
+  assert.equal(resB3.offset, -24);
+  assert.equal(resB3.seasons.length, 1);
+
+  // Fast path & manual override: 0 relation calls for normal single-season match or manual binding
+  let relationCalls = 0;
+  const resFast = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('單季正常動畫 [3]', Array.from({ length: 12 }, (_, i) => i + 1)),
+    { subjectId: 911, offset: 0, source: 'bangumi-data-id', manual: false, candidateSubjectIds: [911] },
+    {
+      loadBundle: async (id) => bundlesB2.get(id),
+      getRelations: async () => {
+        relationCalls += 1;
+        return [];
+      }
+    }
+  );
+  assert.equal(resFast.matchedEpisode.episode.sort, 3);
+  assert.equal(relationCalls, 0);
+
+  const resManual = await resolveBangumiEpisodeWithSeasons(
+    buildCtx('野生的大魔王出現了！ [24]', Array.from({ length: 24 }, (_, i) => i + 1)),
+    { subjectId: 911, offset: 0, source: 'cache', manual: true, candidateSubjectIds: [911] },
+    {
+      loadBundle: async (id) => bundlesB2.get(id),
+      getRelations: async () => {
+        relationCalls += 1;
+        return [{ id: 912, type: 2, relation: '续集' }];
+      }
+    }
+  );
+  assert.equal(resManual.matchedEpisode, null);
+  assert.equal(resManual.seasons.length, 1);
+  assert.equal(relationCalls, 0);
 });

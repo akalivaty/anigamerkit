@@ -497,14 +497,21 @@ function getBangumiUserProfileUrl(user) {
     return key ? `https://bgm.tv/user/${encodeURIComponent(key)}` : null;
 }
 
-function getBangumiEpisodeLabel(episode) {
+function getBangumiEpisodeLabel(episode, offset = 0) {
     if (!episode) {
         return '';
     }
-    const prefix = episode.type === BANGUMI_EPISODE_TYPE.SP ? 'SP' : 'EP';
-    const num = episode.sort ?? episode.ep ?? '?';
+    const isSp = episode.type === BANGUMI_EPISODE_TYPE.SP;
+    const prefix = isSp ? 'SP' : 'EP';
+    const rawNum = episode.sort ?? episode.ep ?? '?';
+    const aniNum = (!isSp && typeof getAniGamerDisplayEpisodeNumber === 'function')
+        ? getAniGamerDisplayEpisodeNumber(episode, offset)
+        : null;
+    const numLabel = (aniNum !== null && aniNum !== Number(episode.sort))
+        ? `${aniNum} (BGM #${rawNum})`
+        : String(rawNum);
     const title = episode.name_cn || episode.name || '';
-    return title ? `${prefix} ${num} · ${title}` : `${prefix} ${num}`;
+    return title ? `${prefix} ${numLabel} · ${title}` : `${prefix} ${numLabel}`;
 }
 
 /**
@@ -552,6 +559,8 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
         context: null,
         subject: null,
         episodes: [],
+        seasons: [],
+        activeSeason: null,
         offset: 0,
         matchedEpisode: null,
         selectedEpisodeId: null,
@@ -662,6 +671,8 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
             state.commentsLoading = false;
             state.subject = null;
             state.episodes = [];
+            state.seasons = [];
+            state.activeSeason = null;
             state.matchedEpisode = null;
             state.selectedEpisodeId = null;
             state.comments = [];
@@ -683,6 +694,8 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
             if (!resolved.subjectId) {
                 state.subject = null;
                 state.episodes = [];
+                state.seasons = [];
+                state.activeSeason = null;
                 state.matchedEpisode = null;
                 state.selectedEpisodeId = null;
                 state.comments = [];
@@ -691,17 +704,28 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
                 return;
             }
 
-            const bundle = await loadSubjectAndEpisodes(resolved.subjectId, { forceReload: forceReloadSubject });
+            const result = await resolveBangumiEpisodeWithSeasons(context, resolved, {
+                loadBundle: (id) => loadSubjectAndEpisodes(id, { forceReload: forceReloadSubject }),
+                token: getAuthToken(),
+                forceReloadRelations: forceReloadSubject
+            });
             if (version !== state.loadVersion) {
                 return;
             }
-            state.subject = bundle.subject;
-            state.episodes = bundle.episodes;
-            state.matchedEpisode = matchBangumiEpisode(bundle.episodes, context, state.offset);
+            const activeSeason = result.activeSeason;
+            state.seasons = result.seasons;
+            state.activeSeason = activeSeason;
+            state.subject = activeSeason?.subject ?? null;
+            state.episodes = activeSeason?.episodes ?? [];
+            state.offset = result.offset;
+            state.matchedEpisode = result.matchedEpisode;
 
             let targetEpisodeId = state.matchedEpisode?.episode?.id ?? null;
             if (keepSelectedEpisode && !snChanged && state.selectedEpisodeId) {
-                const stillExists = bundle.episodes.some((item) => item?.episode?.id === state.selectedEpisodeId);
+                const allEpisodes = state.seasons.length > 0
+                    ? state.seasons.flatMap((season) => season.episodes || [])
+                    : state.episodes;
+                const stillExists = allEpisodes.some((item) => item?.episode?.id === state.selectedEpisodeId);
                 if (stillExists) {
                     targetEpisodeId = state.selectedEpisodeId;
                 }
@@ -1237,13 +1261,28 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
         panel.replaceChildren();
 
         const config = getBangumiConfig();
-        const activeEpisodeEntry = state.episodes.find((item) => item?.episode?.id === state.selectedEpisodeId)
-            || state.matchedEpisode
-            || null;
+        let activeSeason = state.activeSeason;
+        let activeEpisodeEntry = null;
+        if (state.selectedEpisodeId && state.seasons.length > 0) {
+            for (const season of state.seasons) {
+                const found = (season.episodes || []).find((item) => item?.episode?.id === state.selectedEpisodeId);
+                if (found) {
+                    activeSeason = season;
+                    activeEpisodeEntry = found;
+                    break;
+                }
+            }
+        }
+        if (!activeEpisodeEntry) {
+            activeEpisodeEntry = state.episodes.find((item) => item?.episode?.id === state.selectedEpisodeId)
+                || state.matchedEpisode
+                || null;
+        }
+        const activeSubject = activeSeason?.subject || state.subject;
         const activeEpisode = activeEpisodeEntry?.episode || null;
         const epDiscussionUrl = activeEpisode?.id
             ? `https://bgm.tv/ep/${encodeURIComponent(activeEpisode.id)}`
-            : (state.subject?.id ? `https://bgm.tv/subject/${encodeURIComponent(state.subject.id)}` : null);
+            : (activeSubject?.id ? `https://bgm.tv/subject/${encodeURIComponent(activeSubject.id)}` : null);
 
         // Top heading aligned with AniGamer's "留言板" heading
         const headingRow = document.createElement('div');
@@ -1257,11 +1296,11 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
         titleEl.textContent = 'Bangumi 討論';
         headingLeft.appendChild(titleEl);
 
-        if (state.subject) {
-            const subjectName = state.subject.name_cn || state.subject.name || `#${state.subject.id}`;
+        if (activeSubject) {
+            const subjectName = activeSubject.name_cn || activeSubject.name || `#${activeSubject.id}`;
             const badgeLink = document.createElement('a');
             badgeLink.className = 'anigamerkit-bgm-comments-subject-link';
-            badgeLink.href = epDiscussionUrl || `https://bgm.tv/subject/${encodeURIComponent(state.subject.id)}`;
+            badgeLink.href = epDiscussionUrl || `https://bgm.tv/subject/${encodeURIComponent(activeSubject.id)}`;
             badgeLink.target = '_blank';
             badgeLink.rel = 'noopener noreferrer';
             badgeLink.textContent = activeEpisode
@@ -1354,7 +1393,11 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
         const controls = document.createElement('div');
         controls.className = 'anigamerkit-bgm-comments-controls';
 
-        if (state.episodes.length > 0) {
+        const hasAnyEpisodes = state.seasons.length > 1
+            ? state.seasons.some((season) => (season.episodes || []).length > 0)
+            : state.episodes.length > 0;
+
+        if (hasAnyEpisodes) {
             const epSelect = document.createElement('select');
             epSelect.className = 'anigamerkit-bgm-comments-select';
             epSelect.setAttribute('aria-label', '選擇 Bangumi 集數');
@@ -1366,17 +1409,39 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
                 epSelect.appendChild(placeholder);
             }
 
-            state.episodes.forEach((entry) => {
-                const ep = entry?.episode;
-                if (!ep?.id) {
-                    return;
-                }
-                const opt = document.createElement('option');
-                opt.value = String(ep.id);
-                opt.textContent = getBangumiEpisodeLabel(ep);
-                opt.selected = ep.id === state.selectedEpisodeId;
-                epSelect.appendChild(opt);
-            });
+            if (state.seasons.length > 1) {
+                state.seasons.forEach((season) => {
+                    const group = document.createElement('optgroup');
+                    const sName = season.subject?.name_cn || season.subject?.name || `#${season.subject?.id || ''}`;
+                    group.label = `第 ${season.seasonIndex + 1} 季 · ${sName}`;
+                    (season.episodes || []).forEach((entry) => {
+                        const ep = entry?.episode;
+                        if (!ep?.id) {
+                            return;
+                        }
+                        const opt = document.createElement('option');
+                        opt.value = String(ep.id);
+                        opt.textContent = getBangumiEpisodeLabel(ep, season.autoOffset);
+                        opt.selected = ep.id === state.selectedEpisodeId;
+                        group.appendChild(opt);
+                    });
+                    if (group.children.length > 0) {
+                        epSelect.appendChild(group);
+                    }
+                });
+            } else {
+                state.episodes.forEach((entry) => {
+                    const ep = entry?.episode;
+                    if (!ep?.id) {
+                        return;
+                    }
+                    const opt = document.createElement('option');
+                    opt.value = String(ep.id);
+                    opt.textContent = getBangumiEpisodeLabel(ep, state.offset);
+                    opt.selected = ep.id === state.selectedEpisodeId;
+                    epSelect.appendChild(opt);
+                });
+            }
 
             epSelect.addEventListener('change', () => {
                 const chosenId = Number(epSelect.value);

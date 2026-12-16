@@ -27,6 +27,11 @@ const BANGUMI_MIN_WATCHED_SECONDS_FOR_REMAINING = 30;
 const BANGUMI_TIMEUPDATE_THROTTLE_MS = 2000;
 const BANGUMI_CONFIG_CHANGED_EVENT = 'anigamerkit:bangumi-config-changed';
 const BANGUMI_MAPPING_CHANGED_EVENT = 'anigamerkit:bangumi-mapping-changed';
+const BANGUMI_MAX_SEASON_CHAIN = 8;
+const BANGUMI_MAX_BRIDGE_HOPS = 2;
+const BANGUMI_PREQUEL_RELATIONS = new Set(['前传', '前傳']);
+const BANGUMI_SEQUEL_RELATIONS = new Set(['续集', '續集']);
+const BANGUMI_SERIES_PLATFORMS = new Set(['TV', 'WEB']);
 
 let activeBangumiController = null;
 
@@ -66,6 +71,100 @@ function parseAnimeTitleAndEpisode(rawTitle) {
     }
 
     return { title, episodeLabel, episodeNumber: null, episodeKind: 'special' };
+}
+
+/**
+ * Detect whether an AniGamer anime title explicitly mentions a season, cour, or part number.
+ * @param {string} title
+ * @returns {boolean}
+ **/
+function hasExplicitSeasonInTitle(title) {
+    const text = String(title ?? '').normalize('NFKC').trim();
+    if (!text) {
+        return false;
+    }
+    if (/第\s*(?:\d+|[一二三四五六七八九十兩两]+)\s*(?:季|期|部|章|クール)/.test(text)) {
+        return true;
+    }
+    if (/(?:最終|最终|完結|完结)\s*(?:季|期|部|篇|章)/.test(text)) {
+        return true;
+    }
+    if (/(?:^|[\s：:·\-—–(（\[【])(?:後半|后半|後篇|后篇|下篇|下季|下半)(?:\s*$|[\s：:·\-—–)）\]】])/.test(text)) {
+        return true;
+    }
+    if (/\b(?:season|part|cour)\s*[.\-]?\s*(?:\d+|i{2,3}|iv|v|vi|final)\b/i.test(text)) {
+        return true;
+    }
+    if (/\b(?:2nd|3rd|[4-9]th|final)\s*(?:season|part|cour)\b/i.test(text)) {
+        return true;
+    }
+    if (/(?:^|\s)S\d{1,2}(?:\s*$|[\s：:·\-—–(（\[【])/i.test(text)) {
+        return true;
+    }
+    // Case-sensitive uppercase Roman numerals (II..VI) so lowercase words never false-match
+    if (/(?:^|\s)(?:II|III|IV|V|VI)(?:\s*$|[\s：:·\-—–(（\[【])/.test(text)) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Extract the sorted positive main episode numbers listed in AniGamer's `.season` section
+ * containing the current video sn (falling back to all `.season` links when not scoped in a <ul>).
+ * @param {Document} doc
+ * @param {string|null} [currentSn]
+ * @returns {number[]}
+ **/
+function readAniGamerSeasonEpisodeNumbers(doc, currentSn = null) {
+    if (!doc?.querySelectorAll) {
+        return [];
+    }
+    const allLinks = [...doc.querySelectorAll('.season a[data-ani-video-sn]')];
+    if (allLinks.length === 0) {
+        return [];
+    }
+
+    let scopedLinks = allLinks;
+    if (currentSn !== null && currentSn !== undefined && String(currentSn)) {
+        const snStr = String(currentSn);
+        const activeLink = allLinks.find((link) => (
+            (link.dataset?.aniVideoSn ?? link.getAttribute?.('data-ani-video-sn')) === snStr
+        ));
+        const activeList = activeLink?.closest?.('ul');
+        if (activeList?.querySelectorAll) {
+            const listLinks = [...activeList.querySelectorAll('a[data-ani-video-sn]')];
+            if (listLinks.length > 0) {
+                scopedLinks = listLinks;
+            }
+        }
+    }
+
+    const numbers = new Set();
+    for (const link of scopedLinks) {
+        let labelText = '';
+        if (link.childNodes && link.childNodes.length > 0) {
+            const directText = [...link.childNodes]
+                .filter((node) => node.nodeType === 3)
+                .map((node) => node.textContent || '')
+                .join('')
+                .trim();
+            if (directText) {
+                labelText = directText;
+            }
+        }
+        if (!labelText) {
+            labelText = String(link.textContent || '').trim();
+        }
+        const match = labelText.match(/^\s*(\d+)\s*(?:上次觀看|NEW)?\s*$/i);
+        if (match) {
+            const num = Number(match[1]);
+            if (Number.isInteger(num) && num >= 1) {
+                numbers.add(num);
+            }
+        }
+    }
+
+    return [...numbers].sort((a, b) => a - b);
 }
 
 /**
@@ -204,6 +303,597 @@ function matchBangumiEpisode(episodeItems, parsedEpisode, offset = 0) {
 
     // Do not blindly guess OVA / SP / multi-episode labels
     return null;
+}
+
+/**
+ * Compute main-episode statistics for a Bangumi subject bundle.
+ * Only positive main episodes (sort >= 1) contribute to season episode counts so prologue ep 0 does not shift offsets.
+ * @param {Array<{ episode: Object, type: number }>} episodeItems
+ * @param {Object|null} [subject]
+ * @returns {{ mainEpisodes: Array<Object>, positiveMainEpisodes: Array<Object>, count: number, minSort: number|null, maxSort: number }}
+ **/
+function getBangumiMainEpisodeStats(episodeItems, subject = null) {
+    const mainEpisodes = (Array.isArray(episodeItems) ? episodeItems : [])
+        .filter((item) => item?.episode?.type === BANGUMI_EPISODE_TYPE.MAIN)
+        .slice()
+        .sort((a, b) => Number(a.episode.sort) - Number(b.episode.sort));
+
+    const positiveMainEpisodes = mainEpisodes.filter((item) => {
+        const sort = Number(item.episode.sort);
+        return Number.isFinite(sort) && sort >= 1;
+    });
+
+    if (positiveMainEpisodes.length > 0) {
+        const minSort = Number(positiveMainEpisodes[0].episode.sort);
+        const maxSort = Number(positiveMainEpisodes[positiveMainEpisodes.length - 1].episode.sort);
+        return {
+            mainEpisodes,
+            positiveMainEpisodes,
+            count: positiveMainEpisodes.length,
+            minSort,
+            maxSort
+        };
+    }
+
+    const fallbackEps = Number(subject?.eps || 0);
+    const count = Number.isInteger(fallbackEps) && fallbackEps > 0 ? fallbackEps : 0;
+    return {
+        mainEpisodes,
+        positiveMainEpisodes: [],
+        count,
+        minSort: count > 0 ? 1 : null,
+        maxSort: count
+    };
+}
+
+/**
+ * Determine whether a Bangumi subject represents a main episodic series (TV/WEB or multi-episode OVA)
+ * rather than a theatrical movie or single-episode special.
+ * @param {Object|null} subject
+ * @param {Array<{ episode: Object, type: number }>} episodeItems
+ * @returns {boolean}
+ **/
+function isBangumiSeriesSubject(subject, episodeItems) {
+    const platform = String(subject?.platform || '').trim();
+    if (BANGUMI_SERIES_PLATFORMS.has(platform)) {
+        return true;
+    }
+    if (platform === '剧场版' || platform === '劇場版') {
+        return false;
+    }
+    const stats = getBangumiMainEpisodeStats(episodeItems, subject);
+    return stats.count >= 4;
+}
+
+function parseBangumiDateTimestamp(dateStr) {
+    const raw = String(dateStr ?? '').trim();
+    if (!raw) {
+        return null;
+    }
+    const ts = Date.parse(raw);
+    return Number.isFinite(ts) ? ts : null;
+}
+
+function compareSubjectsChronologically(a, b, { descending = false } = {}) {
+    const tsA = parseBangumiDateTimestamp(a?.date);
+    const tsB = parseBangumiDateTimestamp(b?.date);
+    if (tsA !== null && tsB !== null && tsA !== tsB) {
+        return descending ? (tsB - tsA) : (tsA - tsB);
+    }
+    if (tsA !== null && tsB === null) {
+        return -1;
+    }
+    if (tsA === null && tsB !== null) {
+        return 1;
+    }
+    const idA = Number(a?.id || 0);
+    const idB = Number(b?.id || 0);
+    return descending ? (idB - idA) : (idA - idB);
+}
+
+/**
+ * Walk Bangumi prequel / sequel relations from a base subject (plus any bangumi-data seed IDs)
+ * to assemble an ordered chronological chain of anime series seasons `[S1, S2, ...]`.
+ * Bridges through theatrical movies / short specials without counting them as TV seasons.
+ * @param {number} baseSubjectId
+ * @param {{
+ *   loadBundle: (subjectId: number) => Promise<{ subject: Object, episodes: Array, collection?: Object|null }>,
+ *   getRelations: (subjectId: number) => Promise<Array<Object>>,
+ *   seedSubjectIds?: number[],
+ *   maxSeasons?: number
+ * }} options
+ * @returns {Promise<Array<{ subject: Object, episodes: Array, collection?: Object|null }>>}
+ **/
+async function collectBangumiSeasonChain(baseSubjectId, {
+    loadBundle,
+    getRelations,
+    seedSubjectIds = [],
+    maxSeasons = BANGUMI_MAX_SEASON_CHAIN
+}) {
+    const baseId = Number(baseSubjectId);
+    const baseBundle = await loadBundle(baseId);
+    if (!baseBundle?.subject) {
+        return [];
+    }
+
+    const visited = new Set([baseId]);
+
+    const pickNextCandidate = async (currentId, direction) => {
+        const relationSet = direction === 'prequel' ? BANGUMI_PREQUEL_RELATIONS : BANGUMI_SEQUEL_RELATIONS;
+        let relations = [];
+        try {
+            relations = await getRelations(currentId);
+        } catch {
+            return null;
+        }
+        const candidates = (Array.isArray(relations) ? relations : []).filter((rel) => (
+            Number(rel?.type) === 2
+            && relationSet.has(String(rel?.relation || '').trim())
+            && Number.isSafeInteger(Number(rel?.id))
+            && Number(rel.id) > 0
+            && !visited.has(Number(rel.id))
+        ));
+        if (candidates.length === 0) {
+            return null;
+        }
+
+        const loaded = (await Promise.all(candidates.map(async (rel) => {
+            try {
+                const bundle = await loadBundle(Number(rel.id));
+                return bundle?.subject ? bundle : null;
+            } catch {
+                return null;
+            }
+        }))).filter(Boolean);
+
+        if (loaded.length === 0) {
+            return null;
+        }
+
+        const descending = direction === 'prequel';
+        const seriesWithEps = loaded
+            .filter((bundle) => {
+                if (!isBangumiSeriesSubject(bundle.subject, bundle.episodes)) {
+                    return false;
+                }
+                const stats = getBangumiMainEpisodeStats(bundle.episodes, bundle.subject);
+                return stats.count > 0;
+            })
+            .sort((a, b) => compareSubjectsChronologically(a.subject, b.subject, { descending }));
+
+        if (seriesWithEps.length > 0) {
+            return { kind: 'series', bundle: seriesWithEps[0] };
+        }
+
+        const bridges = loaded
+            .filter((bundle) => !isBangumiSeriesSubject(bundle.subject, bundle.episodes))
+            .sort((a, b) => compareSubjectsChronologically(a.subject, b.subject, { descending }));
+
+        if (bridges.length > 0) {
+            return { kind: 'bridge', bundle: bridges[0] };
+        }
+
+        return null;
+    };
+
+    const walkDirection = async (startId, direction, limitCount) => {
+        const collected = [];
+        let cursorId = startId;
+        let bridgeHops = 0;
+
+        while (collected.length < limitCount) {
+            const next = await pickNextCandidate(cursorId, direction);
+            if (!next) {
+                break;
+            }
+            const nextId = Number(next.bundle.subject.id);
+            visited.add(nextId);
+            if (next.kind === 'series') {
+                collected.push(next.bundle);
+                cursorId = nextId;
+                bridgeHops = 0;
+            } else if (bridgeHops < BANGUMI_MAX_BRIDGE_HOPS) {
+                bridgeHops += 1;
+                cursorId = nextId;
+            } else {
+                break;
+            }
+        }
+        return collected;
+    };
+
+    const prequels = await walkDirection(baseId, 'prequel', Math.max(0, maxSeasons - 1));
+    const chain = [...prequels.reverse(), baseBundle];
+
+    const remainingSlots = Math.max(0, maxSeasons - chain.length);
+    if (remainingSlots > 0) {
+        const sequels = await walkDirection(baseId, 'sequel', remainingSlots);
+        chain.push(...sequels);
+    }
+
+    // Merge any additional bangumi-data seed IDs sharing the same AniGamer acgSn if not already in chain
+    const extraSeeds = (Array.isArray(seedSubjectIds) ? seedSubjectIds : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isSafeInteger(id) && id > 0 && !visited.has(id));
+
+    if (extraSeeds.length > 0 && chain.length < maxSeasons) {
+        const extraBundles = (await Promise.all(extraSeeds.map(async (id) => {
+            visited.add(id);
+            try {
+                const bundle = await loadBundle(id);
+                if (!bundle?.subject || !isBangumiSeriesSubject(bundle.subject, bundle.episodes)) {
+                    return null;
+                }
+                const stats = getBangumiMainEpisodeStats(bundle.episodes, bundle.subject);
+                return stats.count > 0 ? bundle : null;
+            } catch {
+                return null;
+            }
+        }))).filter(Boolean);
+
+        if (extraBundles.length > 0) {
+            chain.push(...extraBundles);
+            chain.sort((a, b) => compareSubjectsChronologically(a.subject, b.subject));
+            if (chain.length > maxSeasons) {
+                chain.length = maxSeasons;
+            }
+        }
+    }
+
+    return chain;
+}
+
+/**
+ * Organize an ordered list of Bangumi season bundles with cumulative episode ranges and automatic offsets.
+ * Identity: `bgmSort = aniEp + autoOffset`, equivalently `aniEp = bgmSort - autoOffset`.
+ * @param {Array<{ subject: Object, episodes: Array, collection?: Object|null }>} seasonBundles
+ * @returns {Array<Object>}
+ **/
+function organizeBangumiSeasons(seasonBundles) {
+    if (!Array.isArray(seasonBundles) || seasonBundles.length === 0) {
+        return [];
+    }
+    let priorCount = 0;
+    return seasonBundles.map((bundle, seasonIndex) => {
+        const stats = getBangumiMainEpisodeStats(bundle.episodes, bundle.subject);
+        const seasonBase = stats.minSort !== null && stats.minSort >= 2 ? stats.minSort : 1;
+        const autoOffset = (seasonBase - 1) - priorCount;
+        const globalStart = priorCount + 1;
+        const globalEnd = priorCount + stats.count;
+        const entry = {
+            ...bundle,
+            seasonIndex,
+            mainCount: stats.count,
+            minSort: stats.minSort,
+            maxSort: stats.maxSort,
+            priorCount,
+            globalStart,
+            globalEnd,
+            autoOffset
+        };
+        priorCount += stats.count;
+        return entry;
+    });
+}
+
+/**
+ * Compute the AniGamer-facing display episode number for a Bangumi episode item given the active offset.
+ * Returns null for non-main episodes or when the computed number is not positive.
+ * @param {Object} episode
+ * @param {number} offset
+ * @returns {number|null}
+ **/
+function getAniGamerDisplayEpisodeNumber(episode, offset = 0) {
+    if (!episode || episode.type !== BANGUMI_EPISODE_TYPE.MAIN) {
+        return null;
+    }
+    const sort = Number(episode.sort);
+    const safeOffset = Number.isFinite(Number(offset)) ? Number(offset) : 0;
+    if (!Number.isFinite(sort) || sort < 1) {
+        return null;
+    }
+    const display = sort - safeOffset;
+    if (!Number.isFinite(display) || display < 1) {
+        return null;
+    }
+    return Math.abs(display - Math.round(display)) < 1e-6 ? Math.round(display) : display;
+}
+
+/**
+ * Pure resolver that picks the matching season, episode, and effective offset from organized Bangumi seasons.
+ * Handles:
+ *  - Merged AniGamer entries (no season in title) mapped across multiple Bangumi seasons (reset or continuous sort)
+ *  - Split AniGamer season entries starting at 1 or S1_last+1 against Bangumi seasons starting at 1 or S1_last+1
+ * @param {Array<Object>} organizedSeasons
+ * @param {number} baseSubjectId
+ * @param {Object} context
+ * @returns {{ activeSeason: Object|null, matchedEpisode: Object|null, offset: number, mode: 'direct'|'auto-offset'|'multi-season', seasons: Array<Object> }}
+ **/
+function resolveBangumiEpisodeFromOrganizedSeasons(organizedSeasons, baseSubjectId, context) {
+    if (!Array.isArray(organizedSeasons) || organizedSeasons.length === 0) {
+        return { activeSeason: null, matchedEpisode: null, offset: 0, mode: 'direct', seasons: [] };
+    }
+
+    const foundBaseIndex = organizedSeasons.findIndex((s) => Number(s.subject?.id) === Number(baseSubjectId));
+    const baseIndex = foundBaseIndex >= 0 ? foundBaseIndex : 0;
+    const baseSeason = organizedSeasons[baseIndex];
+
+    const aniEpisodes = Array.isArray(context?.aniSeasonEpisodes) ? context.aniSeasonEpisodes : [];
+    const aniMinEp = aniEpisodes.length > 0 ? aniEpisodes[0] : null;
+    const aniMaxEp = aniEpisodes.length > 0 ? aniEpisodes[aniEpisodes.length - 1] : null;
+    const epNum = context?.episodeNumber ?? null;
+    const isNumericEpisode = (context?.episodeKind === 'main' || context?.episodeKind === 'special_number') && epNum !== null;
+    const hasSeasonInTitle = Boolean(context?.hasSeasonInTitle);
+    const isSplitAniGamerEntry = hasSeasonInTitle || (aniMinEp !== null && aniMinEp > 1);
+
+    // Mode 1: AniGamer entry is a split season (explicit season in title OR episode list starts > 1)
+    if (isSplitAniGamerEntry) {
+        const directMatch = matchBangumiEpisode(baseSeason.episodes, context, 0);
+        if (directMatch) {
+            return {
+                activeSeason: baseSeason,
+                matchedEpisode: directMatch,
+                offset: 0,
+                mode: 'direct',
+                seasons: [baseSeason]
+            };
+        }
+
+        if (isNumericEpisode) {
+            // Case B1: AniGamer continues from S1_last+1 (e.g. 13..24), Bangumi resets to 1..12
+            if (baseSeason.maxSort > 0 && epNum > baseSeason.maxSort && (baseSeason.minSort === null || baseSeason.minSort <= 1)) {
+                const candidateOffsets = [];
+                if (baseSeason.priorCount > 0) {
+                    candidateOffsets.push(-baseSeason.priorCount);
+                }
+                // Only use DOM aniMinEp fallback on baseSeason when it is a known sequel (priorCount > 0)
+                // or when Bangumi has no linked sequels; otherwise let S1 fall through to Mode 2 so it resolves to S2.
+                if (
+                    (baseSeason.priorCount > 0 || organizedSeasons.length === 1)
+                    && aniMinEp !== null
+                    && aniMinEp > 1
+                    && baseSeason.minSort !== null
+                ) {
+                    const domOffset = baseSeason.minSort - aniMinEp;
+                    if (!candidateOffsets.includes(domOffset)) {
+                        candidateOffsets.push(domOffset);
+                    }
+                }
+                for (const candidateOffset of candidateOffsets) {
+                    const matched = matchBangumiEpisode(baseSeason.episodes, context, candidateOffset);
+                    if (matched) {
+                        const adjustedSeason = { ...baseSeason, autoOffset: candidateOffset };
+                        return {
+                            activeSeason: adjustedSeason,
+                            matchedEpisode: matched,
+                            offset: candidateOffset,
+                            mode: 'auto-offset',
+                            seasons: [adjustedSeason]
+                        };
+                    }
+                }
+            }
+
+            // Case B2: AniGamer starts from 1 (e.g. 1..12), Bangumi continues from S1_last+1 (e.g. sort 13..24)
+            if (baseSeason.minSort !== null && baseSeason.minSort > 1 && epNum < baseSeason.minSort) {
+                const candidateOffsets = [];
+                const baseStart = (aniMinEp !== null && aniMinEp >= 1) ? aniMinEp : 1;
+                candidateOffsets.push(baseSeason.minSort - baseStart);
+                if (baseSeason.priorCount > 0 && !candidateOffsets.includes(baseSeason.priorCount)) {
+                    candidateOffsets.push(baseSeason.priorCount);
+                }
+                for (const candidateOffset of candidateOffsets) {
+                    const matched = matchBangumiEpisode(baseSeason.episodes, context, candidateOffset);
+                    if (matched) {
+                        const adjustedSeason = { ...baseSeason, autoOffset: candidateOffset };
+                        return {
+                            activeSeason: adjustedSeason,
+                            matchedEpisode: matched,
+                            offset: candidateOffset,
+                            mode: 'auto-offset',
+                            seasons: [adjustedSeason]
+                        };
+                    }
+                }
+            }
+        }
+
+        // Case B3/fallback: If baseSeason couldn't match (e.g. AniGamer S2 [13] accidentally matched S1,
+        // or AniGamer merged S2+S3 starting from 1), fall through to multi-season lookup below.
+        if (baseIndex > 0 && aniMinEp === 1 && isNumericEpisode && epNum > baseSeason.maxSort) {
+            const subSeasons = organizeBangumiSeasons(organizedSeasons.slice(baseIndex));
+            return resolveBangumiEpisodeFromOrganizedSeasons(subSeasons, baseSubjectId, {
+                ...context,
+                hasSeasonInTitle: false,
+                aniSeasonEpisodes: aniEpisodes
+            });
+        }
+    }
+
+    // Mode 2: Multi-season merged lookup across organizedSeasons
+    const matchInSeason = (season) => {
+        if (season.minSort !== null && season.minSort >= 2 && epNum !== null && epNum >= season.minSort && epNum <= season.maxSort) {
+            const direct = matchBangumiEpisode(season.episodes, context, 0);
+            if (direct) {
+                return { matched: direct, offset: 0 };
+            }
+        }
+        const byAuto = matchBangumiEpisode(season.episodes, context, season.autoOffset);
+        if (byAuto) {
+            return { matched: byAuto, offset: season.autoOffset };
+        }
+        return null;
+    };
+
+    const buildMatchedResult = (season, hit) => {
+        const isContainedSingleSplit = isSplitAniGamerEntry
+            && aniMinEp !== null
+            && aniMaxEp !== null
+            && aniMinEp >= season.globalStart
+            && aniMaxEp <= season.globalEnd;
+        if (isContainedSingleSplit) {
+            const adjustedSeason = { ...season, autoOffset: hit.offset };
+            return {
+                activeSeason: adjustedSeason,
+                matchedEpisode: hit.matched,
+                offset: hit.offset,
+                mode: hit.offset !== 0 ? 'auto-offset' : 'direct',
+                seasons: [adjustedSeason]
+            };
+        }
+        return {
+            activeSeason: season,
+            matchedEpisode: hit.matched,
+            offset: hit.offset,
+            mode: organizedSeasons.length > 1 ? 'multi-season' : (hit.offset !== 0 ? 'auto-offset' : 'direct'),
+            seasons: organizedSeasons
+        };
+    };
+
+    if (isNumericEpisode) {
+        const rangeNumber = context.episodeKind === 'special_number' ? Math.floor(epNum) : epNum;
+        // Primary pass: season whose cumulative range covers epNum
+        const rangedSeason = organizedSeasons.find((season) => (
+            season.mainCount > 0
+            && (
+                (rangeNumber >= season.globalStart && rangeNumber <= season.globalEnd)
+                || (season.seasonIndex === 0 && epNum > 0 && epNum < 1)
+            )
+        ));
+        if (rangedSeason) {
+            const hit = matchInSeason(rangedSeason);
+            if (hit) {
+                return buildMatchedResult(rangedSeason, hit);
+            }
+        }
+
+        // Secondary pass: try all seasons in order in case of sort gaps or shifted numbers
+        for (const season of organizedSeasons) {
+            const hit = matchInSeason(season);
+            if (hit) {
+                return buildMatchedResult(season, hit);
+            }
+        }
+    } else {
+        const direct = matchBangumiEpisode(baseSeason.episodes, context, 0);
+        if (direct) {
+            return {
+                activeSeason: baseSeason,
+                matchedEpisode: direct,
+                offset: 0,
+                mode: organizedSeasons.length > 1 ? 'multi-season' : 'direct',
+                seasons: organizedSeasons
+            };
+        }
+    }
+
+    // No episode matched (e.g. OVA or beyond known episodes): choose the most relevant season to display
+    let fallbackSeason = baseSeason;
+    if (isNumericEpisode && organizedSeasons.length > 1) {
+        const lastSeason = organizedSeasons[organizedSeasons.length - 1];
+        if (epNum > baseSeason.globalEnd) {
+            fallbackSeason = lastSeason;
+        }
+    }
+    const useMulti = organizedSeasons.length > 1 && (!isSplitAniGamerEntry || (aniMaxEp !== null && aniMaxEp > baseSeason.maxSort));
+    return {
+        activeSeason: fallbackSeason,
+        matchedEpisode: null,
+        offset: useMulti ? fallbackSeason.autoOffset : 0,
+        mode: useMulti ? 'multi-season' : 'direct',
+        seasons: useMulti ? organizedSeasons : [fallbackSeason]
+    };
+}
+
+/**
+ * Resolve subject bundle(s) and matched episode for an AniGamer context, automatically expanding
+ * Bangumi season chains and computing offsets when needed (unless the user manually bound a subject).
+ * Shared by both bangumi_sync.js and bangumi_comments.js.
+ * @param {Object} context
+ * @param {{ subjectId: number|null, offset: number, source: string, manual?: boolean, candidateSubjectIds?: number[] }} resolved
+ * @param {{
+ *   loadBundle: (subjectId: number) => Promise<{ subject: Object, episodes: Array, collection?: Object|null }>,
+ *   getRelations?: (subjectId: number) => Promise<Array<Object>>,
+ *   token?: string,
+ *   forceReloadRelations?: boolean
+ * }} options
+ * @returns {Promise<{ activeSeason: Object|null, matchedEpisode: Object|null, offset: number, mode: string, seasons: Array<Object> }>}
+ **/
+async function resolveBangumiEpisodeWithSeasons(context, resolved, {
+    loadBundle,
+    getRelations = null,
+    token = '',
+    forceReloadRelations = false
+}) {
+    if (!resolved?.subjectId) {
+        return { activeSeason: null, matchedEpisode: null, offset: 0, mode: 'direct', seasons: [] };
+    }
+
+    const baseBundle = await loadBundle(resolved.subjectId);
+    if (!baseBundle?.subject) {
+        return { activeSeason: null, matchedEpisode: null, offset: Number(resolved.offset || 0), mode: 'direct', seasons: [] };
+    }
+
+    const baseOffset = Number(resolved.offset || 0);
+    const directMatch = matchBangumiEpisode(baseBundle.episodes, context, baseOffset);
+    const singleOrganized = organizeBangumiSeasons([baseBundle]);
+    if (singleOrganized[0]) {
+        singleOrganized[0].autoOffset = baseOffset;
+    }
+
+    // Respect explicit manual subject/offset bindings
+    if (resolved.manual) {
+        return {
+            activeSeason: singleOrganized[0] || null,
+            matchedEpisode: directMatch,
+            offset: baseOffset,
+            mode: 'direct',
+            seasons: singleOrganized
+        };
+    }
+
+    const baseStats = getBangumiMainEpisodeStats(baseBundle.episodes, baseBundle.subject);
+    const aniEpisodes = Array.isArray(context?.aniSeasonEpisodes) ? context.aniSeasonEpisodes : [];
+    const aniMaxEp = aniEpisodes.length > 0 ? aniEpisodes[aniEpisodes.length - 1] : null;
+    const isNumericEpisode = (context?.episodeKind === 'main' || context?.episodeKind === 'special_number')
+        && context?.episodeNumber !== null;
+    const hasMultipleCandidates = Array.isArray(resolved.candidateSubjectIds) && resolved.candidateSubjectIds.length > 1;
+
+    const shouldExpand = (
+        (!directMatch && isNumericEpisode)
+        || (!context?.hasSeasonInTitle && aniMaxEp !== null && baseStats.maxSort > 0 && aniMaxEp > baseStats.maxSort)
+        || (!context?.hasSeasonInTitle && hasMultipleCandidates)
+    );
+
+    if (!shouldExpand) {
+        return {
+            activeSeason: singleOrganized[0] || null,
+            matchedEpisode: directMatch,
+            offset: baseOffset,
+            mode: 'direct',
+            seasons: singleOrganized
+        };
+    }
+
+    const fetchRelations = getRelations
+        || ((id) => bangumiGetSubjectRelations(id, { token, forceReload: forceReloadRelations }));
+
+    let chain = [baseBundle];
+    try {
+        const discovered = await collectBangumiSeasonChain(resolved.subjectId, {
+            loadBundle,
+            getRelations: fetchRelations,
+            seedSubjectIds: resolved.candidateSubjectIds || []
+        });
+        if (discovered.length > 0) {
+            chain = discovered;
+        }
+    } catch {
+        chain = [baseBundle];
+    }
+
+    const organized = organizeBangumiSeasons(chain);
+    return resolveBangumiEpisodeFromOrganizedSeasons(organized, resolved.subjectId, context);
 }
 
 /**
@@ -427,11 +1117,15 @@ function readCurrentAnimeContext() {
     const parsed = parseAnimeTitleAndEpisode(rawTitle);
     const acgSn = extractAcgSnFromDocument(document);
     const animeKey = getAnimeKey({ acgSn, title: parsed.title });
+    const hasSeasonInTitle = hasExplicitSeasonInTitle(parsed.title);
+    const aniSeasonEpisodes = readAniGamerSeasonEpisodeNumbers(document, sn);
     return {
         sn,
         acgSn,
         animeKey,
         rawTitle,
+        hasSeasonInTitle,
+        aniSeasonEpisodes,
         ...parsed
     };
 }
@@ -442,23 +1136,61 @@ function readCurrentAnimeContext() {
  * Works both with and without an access token.
  * @param {Object} context
  * @param {{ token?: string }} [config]
- * @returns {Promise<{ subjectId: number|null, offset: number, source: string }>}
+ * @returns {Promise<{ subjectId: number|null, offset: number, source: string, manual: boolean, candidateSubjectIds: number[] }>}
  **/
 async function resolveBangumiSubjectForContext(context, config = {}) {
     const mappings = getBangumiSubjectMappings();
     const saved = context?.animeKey ? mappings[context.animeKey] : null;
-    if (saved?.subjectId) {
-        return { subjectId: Number(saved.subjectId), offset: Number(saved.offset || 0), source: 'cache' };
+    if (saved?.subjectId && saved.manual) {
+        return {
+            subjectId: Number(saved.subjectId),
+            offset: Number(saved.offset || 0),
+            source: 'cache',
+            manual: true,
+            candidateSubjectIds: [Number(saved.subjectId)]
+        };
     }
 
     const dataIndex = await loadBangumiDataIndex();
+    const gamerMultiIds = (context?.acgSn && Array.isArray(dataIndex?.byGamerIds?.[context.acgSn]))
+        ? dataIndex.byGamerIds[context.acgSn].map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)
+        : [];
+
+    if (saved?.subjectId) {
+        const savedId = Number(saved.subjectId);
+        const candidates = gamerMultiIds.includes(savedId)
+            ? gamerMultiIds
+            : [savedId, ...gamerMultiIds];
+        return {
+            subjectId: savedId,
+            offset: Number(saved.offset || 0),
+            source: 'cache',
+            manual: false,
+            candidateSubjectIds: candidates
+        };
+    }
+
     if (dataIndex) {
         if (context?.acgSn && dataIndex.byGamerId?.[context.acgSn]) {
-            return { subjectId: Number(dataIndex.byGamerId[context.acgSn]), offset: 0, source: 'bangumi-data-id' };
+            const firstId = Number(dataIndex.byGamerId[context.acgSn]);
+            return {
+                subjectId: firstId,
+                offset: 0,
+                source: 'bangumi-data-id',
+                manual: false,
+                candidateSubjectIds: gamerMultiIds.length > 0 ? gamerMultiIds : [firstId]
+            };
         }
         const normalized = normalizeAnimeTitle(context?.title);
         if (normalized && dataIndex.byTitle?.[normalized]) {
-            return { subjectId: Number(dataIndex.byTitle[normalized]), offset: 0, source: 'bangumi-data-title' };
+            const matchedId = Number(dataIndex.byTitle[normalized]);
+            return {
+                subjectId: matchedId,
+                offset: 0,
+                source: 'bangumi-data-title',
+                manual: false,
+                candidateSubjectIds: [matchedId]
+            };
         }
     }
 
@@ -467,19 +1199,26 @@ async function resolveBangumiSubjectForContext(context, config = {}) {
         const results = await bangumiSearchSubjects(context.title, { token, limit: 8 });
         const best = pickBestSearchSubject(results, context.title);
         if (best?.id) {
+            const bestId = Number(best.id);
             if (context.animeKey) {
                 saveBangumiSubjectMapping(context.animeKey, {
-                    subjectId: Number(best.id),
+                    subjectId: bestId,
                     offset: 0,
                     title: best.name_cn || best.name || context.title,
                     manual: false
                 });
             }
-            return { subjectId: Number(best.id), offset: 0, source: 'search' };
+            return {
+                subjectId: bestId,
+                offset: 0,
+                source: 'search',
+                manual: false,
+                candidateSubjectIds: [bestId]
+            };
         }
     }
 
-    return { subjectId: null, offset: 0, source: 'none' };
+    return { subjectId: null, offset: 0, source: 'none', manual: false, candidateSubjectIds: [] };
 }
 
 function createBangumiSyncController() {
@@ -488,6 +1227,9 @@ function createBangumiSyncController() {
         subject: null,
         collection: null,
         episodes: [],
+        seasons: [],
+        activeSeason: null,
+        resolutionMode: 'direct',
         matchedEpisode: null,
         offset: 0,
         loading: false,
@@ -555,6 +1297,9 @@ function createBangumiSyncController() {
             state.subject = null;
             state.collection = null;
             state.episodes = [];
+            state.seasons = [];
+            state.activeSeason = null;
+            state.resolutionMode = 'direct';
             state.matchedEpisode = null;
             state.loading = false;
             notify();
@@ -580,20 +1325,32 @@ function createBangumiSyncController() {
                 state.subject = null;
                 state.collection = null;
                 state.episodes = [];
+                state.seasons = [];
+                state.activeSeason = null;
+                state.resolutionMode = 'direct';
                 state.matchedEpisode = null;
                 state.loading = false;
                 notify();
                 return;
             }
 
-            const bundle = await loadSubjectBundle(resolved.subjectId, config, { forceReload: forceReloadSubject });
+            const result = await resolveBangumiEpisodeWithSeasons(context, resolved, {
+                loadBundle: (id) => loadSubjectBundle(id, config, { forceReload: forceReloadSubject }),
+                token: config.token,
+                forceReloadRelations: forceReloadSubject
+            });
             if (version !== state.resolveVersion) {
                 return;
             }
-            state.subject = bundle.subject;
-            state.collection = bundle.collection;
-            state.episodes = bundle.episodes;
-            state.matchedEpisode = matchBangumiEpisode(bundle.episodes, context, state.offset);
+            const activeSeason = result.activeSeason;
+            state.seasons = result.seasons;
+            state.activeSeason = activeSeason;
+            state.resolutionMode = result.mode;
+            state.subject = activeSeason?.subject ?? null;
+            state.collection = activeSeason?.collection ?? null;
+            state.episodes = activeSeason?.episodes ?? [];
+            state.offset = result.offset;
+            state.matchedEpisode = result.matchedEpisode;
         } catch (error) {
             if (version !== state.resolveVersion) {
                 return;
@@ -611,36 +1368,69 @@ function createBangumiSyncController() {
         }
     }
 
-    async function ensureSubjectCollected(subjectId, config) {
-        if (state.collection) {
+    function getTargetSeasonBundle(targetSeason = null) {
+        if (targetSeason?.subject) {
+            return targetSeason;
+        }
+        if (state.activeSeason?.subject) {
+            return state.activeSeason;
+        }
+        if (state.subject) {
+            return {
+                subject: state.subject,
+                collection: state.collection,
+                episodes: state.episodes
+            };
+        }
+        return null;
+    }
+
+    function syncSeasonCollectionReference(seasonBundle, nextCollection, config) {
+        if (!seasonBundle?.subject) {
+            return;
+        }
+        seasonBundle.collection = nextCollection;
+        if (state.activeSeason?.subject?.id === seasonBundle.subject.id) {
+            state.activeSeason.collection = nextCollection;
+        }
+        if (state.subject?.id === seasonBundle.subject.id) {
+            state.collection = nextCollection;
+        }
+        const cacheKey = `${seasonBundle.subject.id}:${getBangumiUserKey(config.user)}`;
+        const cached = state.subjectCache.get(cacheKey);
+        if (cached) {
+            cached.collection = nextCollection;
+        }
+    }
+
+    async function ensureSubjectCollected(seasonBundle, config) {
+        if (!seasonBundle?.subject) {
+            return false;
+        }
+        if (seasonBundle.collection) {
             return true;
         }
         if (!config.autoAddCollection) {
             return false;
         }
-        await bangumiUpsertUserCollection(subjectId, { type: BANGUMI_COLLECTION_TYPE.DOING }, config.token);
-        state.collection = { type: BANGUMI_COLLECTION_TYPE.DOING };
-        const cacheKey = `${subjectId}:${getBangumiUserKey(config.user)}`;
-        const cached = state.subjectCache.get(cacheKey);
-        if (cached) {
-            cached.collection = state.collection;
-        }
+        await bangumiUpsertUserCollection(seasonBundle.subject.id, { type: BANGUMI_COLLECTION_TYPE.DOING }, config.token);
+        syncSeasonCollectionReference(seasonBundle, { type: BANGUMI_COLLECTION_TYPE.DOING }, config);
         return true;
     }
 
-    async function maybeAutoCompleteSubject(config) {
-        if (!config.autoCompleteSubject || !state.subject || !state.collection) {
+    async function maybeAutoCompleteSubject(seasonBundle, config) {
+        if (!config.autoCompleteSubject || !seasonBundle?.subject || !seasonBundle.collection) {
             return;
         }
-        if (state.collection.type !== BANGUMI_COLLECTION_TYPE.DOING
-            && state.collection.type !== BANGUMI_COLLECTION_TYPE.WISH) {
+        if (seasonBundle.collection.type !== BANGUMI_COLLECTION_TYPE.DOING
+            && seasonBundle.collection.type !== BANGUMI_COLLECTION_TYPE.WISH) {
             return;
         }
-        const mainEpisodes = state.episodes.filter((item) => item?.episode?.type === BANGUMI_EPISODE_TYPE.MAIN);
+        const mainEpisodes = (seasonBundle.episodes || []).filter((item) => item?.episode?.type === BANGUMI_EPISODE_TYPE.MAIN);
         if (mainEpisodes.length === 0) {
             return;
         }
-        const expectedTotal = Number(state.subject.total_episodes || state.subject.eps || 0);
+        const expectedTotal = Number(seasonBundle.subject.total_episodes || seasonBundle.subject.eps || 0);
         if (expectedTotal > 0 && mainEpisodes.length < expectedTotal) {
             return;
         }
@@ -648,15 +1438,20 @@ function createBangumiSyncController() {
         if (!allMainDone) {
             return;
         }
-        const payload = buildCollectionPayloadPreservingExisting(state.collection, BANGUMI_COLLECTION_TYPE.COLLECT);
-        await bangumiUpsertUserCollection(state.subject.id, payload, config.token);
-        state.collection = { ...state.collection, type: BANGUMI_COLLECTION_TYPE.COLLECT };
+        const payload = buildCollectionPayloadPreservingExisting(seasonBundle.collection, BANGUMI_COLLECTION_TYPE.COLLECT);
+        await bangumiUpsertUserCollection(seasonBundle.subject.id, payload, config.token);
+        syncSeasonCollectionReference(
+            seasonBundle,
+            { ...seasonBundle.collection, type: BANGUMI_COLLECTION_TYPE.COLLECT },
+            config
+        );
     }
 
-    async function markEpisodeStatus(episodeItem, nextType, { isAuto = false, showToast = true } = {}) {
+    async function markEpisodeStatus(episodeItem, nextType, { isAuto = false, showToast = true, targetSeason = null } = {}) {
         const config = getBangumiConfig();
         const context = state.context || readCurrentAnimeContext();
-        const subject = state.subject;
+        const seasonBundle = getTargetSeasonBundle(targetSeason);
+        const subject = seasonBundle?.subject || null;
         const subjectName = subject?.name_cn || subject?.name || context.title;
 
         if (!config.loggedIn || config.tokenInvalid) {
@@ -708,8 +1503,8 @@ function createBangumiSyncController() {
 
         const episodeId = episodeItem.episode.id;
         try {
-            if (!state.collection) {
-                const collected = await ensureSubjectCollected(subject.id, config);
+            if (!seasonBundle.collection) {
+                const collected = await ensureSubjectCollected(seasonBundle, config);
                 if (!collected) {
                     if (showToast) {
                         showFloatingMessage('請先將此條目加入 Bangumi 收藏後再標記集數', 3000);
@@ -723,8 +1518,8 @@ function createBangumiSyncController() {
             } catch (error) {
                 // If the user removed the subject on Bangumi in another tab, re-add once if allowed
                 if (error instanceof BangumiApiError && error.status === 400 && config.autoAddCollection) {
-                    state.collection = null;
-                    await ensureSubjectCollected(subject.id, config);
+                    syncSeasonCollectionReference(seasonBundle, null, config);
+                    await ensureSubjectCollected(seasonBundle, config);
                     await bangumiUpdateEpisodeCollection(episodeId, nextType, config.token);
                 } else {
                     throw error;
@@ -741,7 +1536,7 @@ function createBangumiSyncController() {
             }
 
             if (nextType === BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
-                await maybeAutoCompleteSubject(config);
+                await maybeAutoCompleteSubject(seasonBundle, config);
             }
 
             if (context.sn && state.matchedEpisode?.episode?.id === episodeId) {
@@ -786,14 +1581,15 @@ function createBangumiSyncController() {
         }
     }
 
-    async function markUpToEpisode(targetEpisodeItem) {
+    async function markUpToEpisode(targetEpisodeItem, targetSeason = null) {
         const config = getBangumiConfig();
-        const subject = state.subject;
+        const seasonBundle = getTargetSeasonBundle(targetSeason);
+        const subject = seasonBundle?.subject || null;
         if (!config.loggedIn || config.tokenInvalid || !subject || !targetEpisodeItem?.episode) {
             return false;
         }
         const targetSort = Number(targetEpisodeItem.episode.sort);
-        const candidates = state.episodes.filter((item) => (
+        const candidates = (seasonBundle.episodes || []).filter((item) => (
             item?.episode?.type === targetEpisodeItem.episode.type
             && Number(item.episode.sort) <= targetSort
             && item.type !== BANGUMI_EPISODE_COLLECTION_TYPE.DONE
@@ -804,8 +1600,8 @@ function createBangumiSyncController() {
         }
 
         try {
-            if (!state.collection) {
-                const collected = await ensureSubjectCollected(subject.id, config);
+            if (!seasonBundle.collection) {
+                const collected = await ensureSubjectCollected(seasonBundle, config);
                 if (!collected) {
                     showFloatingMessage('請先將此條目加入收藏再批次標記', 2600);
                     return false;
@@ -819,7 +1615,7 @@ function createBangumiSyncController() {
             if (state.context?.sn && state.matchedEpisode?.type === BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
                 state.syncedSns.add(state.context.sn);
             }
-            await maybeAutoCompleteSubject(config);
+            await maybeAutoCompleteSubject(seasonBundle, config);
             notify();
             return true;
         } catch (error) {
@@ -832,21 +1628,17 @@ function createBangumiSyncController() {
         }
     }
 
-    async function updateCollectionStatus(nextType) {
+    async function updateCollectionStatus(nextType, targetSeason = null) {
         const config = getBangumiConfig();
-        const subject = state.subject;
+        const seasonBundle = getTargetSeasonBundle(targetSeason);
+        const subject = seasonBundle?.subject || null;
         if (!config.loggedIn || config.tokenInvalid || !subject) {
             return false;
         }
         try {
-            const payload = buildCollectionPayloadPreservingExisting(state.collection, nextType);
+            const payload = buildCollectionPayloadPreservingExisting(seasonBundle.collection, nextType);
             await bangumiUpsertUserCollection(subject.id, payload, config.token);
-            state.collection = { ...(state.collection || {}), type: nextType };
-            const cacheKey = `${subject.id}:${getBangumiUserKey(config.user)}`;
-            const cached = state.subjectCache.get(cacheKey);
-            if (cached) {
-                cached.collection = state.collection;
-            }
+            syncSeasonCollectionReference(seasonBundle, { ...(seasonBundle.collection || {}), type: nextType }, config);
             showFloatingMessage(`Bangumi：收藏狀態已更新為「${BANGUMI_COLLECTION_LABELS[nextType] || nextType}」`, 2200);
             notify();
             return true;
@@ -877,6 +1669,13 @@ function createBangumiSyncController() {
                 manual: true
             });
         }
+        const organized = organizeBangumiSeasons([bundle]);
+        if (organized[0]) {
+            organized[0].autoOffset = safeOffset;
+        }
+        state.seasons = organized;
+        state.activeSeason = organized[0] || null;
+        state.resolutionMode = 'direct';
         state.subject = bundle.subject;
         state.collection = bundle.collection;
         state.episodes = bundle.episodes;
@@ -1685,10 +2484,17 @@ function renderEpisodeTab(container, snapshot, controller) {
 
     const subName = document.createElement('div');
     subName.className = 'anigamerkit-bgm-muted';
+    const seasons = Array.isArray(snapshot.seasons) ? snapshot.seasons : [];
+    const isMultiSeason = seasons.length > 1;
+    const seasonMeta = isMultiSeason && snapshot.activeSeason
+        ? `自動分季：第 ${snapshot.activeSeason.seasonIndex + 1} 季（動畫瘋 ${snapshot.activeSeason.globalStart}–${snapshot.activeSeason.globalEnd}）`
+        : (snapshot.offset
+            ? `${snapshot.resolutionMode === 'auto-offset' ? '自動位移' : '集數位移'}: ${snapshot.offset > 0 ? '+' : ''}${snapshot.offset}`
+            : '');
     subName.textContent = [
         subject.name && subject.name !== subject.name_cn ? subject.name : '',
         `ID: ${subject.id}`,
-        snapshot.offset ? `集數位移: ${snapshot.offset > 0 ? '+' : ''}${snapshot.offset}` : ''
+        seasonMeta
     ].filter(Boolean).join(' · ');
 
     const colRow = document.createElement('label');
@@ -1741,9 +2547,13 @@ function renderEpisodeTab(container, snapshot, controller) {
         const matched = snapshot.matchedEpisode;
         const isDone = matched.type === BANGUMI_EPISODE_COLLECTION_TYPE.DONE;
         const epTitle = matched.episode.name_cn || matched.episode.name || '';
+        const aniDisplayEp = getAniGamerDisplayEpisodeNumber(matched.episode, snapshot.offset);
+        const epNumLabel = (aniDisplayEp !== null && aniDisplayEp !== Number(matched.episode.sort))
+            ? `#${aniDisplayEp}（BGM #${matched.episode.sort}）`
+            : `#${matched.episode.sort}`;
         const epMeta = document.createElement('p');
         epMeta.className = 'anigamerkit-bgm-muted';
-        epMeta.textContent = `對應集數：#${matched.episode.sort}${epTitle ? ` ${epTitle}` : ''}（${isDone ? '已看過' : '尚未看過'}）`;
+        epMeta.textContent = `對應集數：${epNumLabel}${epTitle ? ` ${epTitle}` : ''}（${isDone ? '已看過' : '尚未看過'}）`;
 
         const quickRow = document.createElement('div');
         quickRow.className = 'anigamerkit-bgm-row';
@@ -1775,45 +2585,97 @@ function renderEpisodeTab(container, snapshot, controller) {
     }
     container.appendChild(currentCard);
 
-    // Episode grid
+    // Episode grid (grouped by Bangumi season when AniGamer merges multiple seasons)
     const gridCard = document.createElement('div');
     gridCard.className = 'anigamerkit-bgm-card';
     const gridHeader = document.createElement('div');
     gridHeader.className = 'anigamerkit-bgm-section-title';
-    gridHeader.textContent = '集數格子（點擊切換看過／未看）';
+    gridHeader.textContent = isMultiSeason
+        ? `集數格子（已自動整理 ${seasons.length} 季，點擊切換看過／未看）`
+        : '集數格子（點擊切換看過／未看）';
     gridCard.appendChild(gridHeader);
 
-    const grid = document.createElement('div');
-    grid.className = 'anigamerkit-bgm-ep-grid';
-    const visibleEpisodes = snapshot.episodes.filter((item) => (
-        item?.episode?.type === BANGUMI_EPISODE_TYPE.MAIN || item?.episode?.type === BANGUMI_EPISODE_TYPE.SP
-    ));
+    const renderEpisodeCells = (episodeList, cellOffset, targetSeasonBundle) => {
+        const grid = document.createElement('div');
+        grid.className = 'anigamerkit-bgm-ep-grid';
+        const visibleEpisodes = (episodeList || []).filter((item) => (
+            item?.episode?.type === BANGUMI_EPISODE_TYPE.MAIN || item?.episode?.type === BANGUMI_EPISODE_TYPE.SP
+        ));
 
-    visibleEpisodes.forEach((item) => {
-        const cell = document.createElement('button');
-        cell.type = 'button';
-        cell.className = 'anigamerkit-bgm-ep-cell';
-        const isSp = item.episode.type === BANGUMI_EPISODE_TYPE.SP;
-        const isDone = item.type === BANGUMI_EPISODE_COLLECTION_TYPE.DONE;
-        const isCurrent = snapshot.matchedEpisode?.episode?.id === item.episode.id;
-        cell.classList.toggle('is-done', isDone);
-        cell.classList.toggle('is-current', isCurrent);
-        cell.textContent = isSp ? `SP${item.episode.sort}` : String(item.episode.sort);
-        cell.title = [
-            isSp ? `SP ${item.episode.sort}` : `第 ${item.episode.sort} 集`,
-            item.episode.name_cn || item.episode.name || '',
-            isDone ? '（已看過）' : '（未看）'
-        ].filter(Boolean).join(' ');
-        cell.addEventListener('click', () => {
-            controller.markEpisodeStatus(
-                item,
-                isDone ? BANGUMI_EPISODE_COLLECTION_TYPE.NOT_COLLECTED : BANGUMI_EPISODE_COLLECTION_TYPE.DONE
-            );
+        visibleEpisodes.forEach((item) => {
+            const cell = document.createElement('button');
+            cell.type = 'button';
+            cell.className = 'anigamerkit-bgm-ep-cell';
+            const isSp = item.episode.type === BANGUMI_EPISODE_TYPE.SP;
+            const isDone = item.type === BANGUMI_EPISODE_COLLECTION_TYPE.DONE;
+            const isCurrent = snapshot.matchedEpisode?.episode?.id === item.episode.id;
+            cell.classList.toggle('is-done', isDone);
+            cell.classList.toggle('is-current', isCurrent);
+
+            const aniEpNum = isSp ? null : getAniGamerDisplayEpisodeNumber(item.episode, cellOffset);
+            const displayLabel = isSp
+                ? `SP${item.episode.sort}`
+                : String(aniEpNum !== null ? aniEpNum : item.episode.sort);
+            cell.textContent = displayLabel;
+
+            const epPrefix = isSp
+                ? `SP ${item.episode.sort}`
+                : (aniEpNum !== null && aniEpNum !== Number(item.episode.sort)
+                    ? `第 ${aniEpNum} 集（BGM #${item.episode.sort}）`
+                    : `第 ${item.episode.sort} 集`);
+            cell.title = [
+                epPrefix,
+                item.episode.name_cn || item.episode.name || '',
+                isDone ? '（已看過）' : '（未看）'
+            ].filter(Boolean).join(' ');
+
+            cell.addEventListener('click', () => {
+                controller.markEpisodeStatus(
+                    item,
+                    isDone ? BANGUMI_EPISODE_COLLECTION_TYPE.NOT_COLLECTED : BANGUMI_EPISODE_COLLECTION_TYPE.DONE,
+                    { targetSeason: targetSeasonBundle }
+                );
+            });
+            grid.appendChild(cell);
         });
-        grid.appendChild(cell);
-    });
+        return grid;
+    };
 
-    gridCard.appendChild(grid);
+    if (isMultiSeason) {
+        const groupsWrap = document.createElement('div');
+        groupsWrap.className = 'anigamerkit-bgm-season-groups';
+        seasons.forEach((season) => {
+            const group = document.createElement('div');
+            group.className = 'anigamerkit-bgm-season-group';
+            const isActiveSeason = snapshot.activeSeason?.subject?.id === season.subject?.id;
+            group.classList.toggle('is-active', isActiveSeason);
+
+            const seasonHeader = document.createElement('div');
+            seasonHeader.className = 'anigamerkit-bgm-season-header';
+
+            const seasonTitleLink = document.createElement('a');
+            seasonTitleLink.className = 'anigamerkit-bgm-link';
+            seasonTitleLink.href = `https://bgm.tv/subject/${Number(season.subject.id)}`;
+            seasonTitleLink.target = '_blank';
+            seasonTitleLink.rel = 'noopener noreferrer';
+            const seasonName = season.subject.name_cn || season.subject.name || `#${season.subject.id}`;
+            seasonTitleLink.textContent = `第 ${season.seasonIndex + 1} 季 · ${seasonName} ↗`;
+
+            const seasonBadge = document.createElement('span');
+            seasonBadge.className = 'anigamerkit-bgm-muted';
+            const colLabel = season.collection?.type ? BANGUMI_COLLECTION_LABELS[season.collection.type] : '';
+            const rangeText = season.mainCount > 0 ? `第 ${season.globalStart}–${season.globalEnd} 集` : '';
+            seasonBadge.textContent = [rangeText, colLabel].filter(Boolean).join(' · ');
+
+            seasonHeader.append(seasonTitleLink, seasonBadge);
+            group.append(seasonHeader, renderEpisodeCells(season.episodes, season.autoOffset, season));
+            groupsWrap.appendChild(group);
+        });
+        gridCard.appendChild(groupsWrap);
+    } else {
+        gridCard.appendChild(renderEpisodeCells(snapshot.episodes, snapshot.offset, snapshot.activeSeason));
+    }
+
     container.appendChild(gridCard);
 }
 

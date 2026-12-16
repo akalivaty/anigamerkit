@@ -808,6 +808,41 @@ function injectStyles() {
             overflow-y: auto;
         }
 
+        .anigamerkit-bgm-season-groups {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            max-height: 280px;
+            overflow-y: auto;
+            padding-right: 2px;
+        }
+
+        .anigamerkit-bgm-season-group {
+            padding: 8px;
+            border: 1px solid rgba(128, 128, 128, 0.25);
+            border-radius: 6px;
+        }
+
+        .anigamerkit-bgm-season-group.is-active {
+            border-color: rgba(64, 195, 221, 0.65);
+        }
+
+        .anigamerkit-bgm-season-group .anigamerkit-bgm-ep-grid {
+            max-height: none;
+            overflow-y: visible;
+        }
+
+        .anigamerkit-bgm-season-header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 6px;
+            margin-bottom: 6px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+
         .anigamerkit-bgm-ep-cell {
             min-width: 38px;
             padding: 4px 8px;
