@@ -945,6 +945,112 @@ function upsertWatchHistory(history, entry, maxEntries = BANGUMI_MAX_HISTORY) {
 }
 
 /**
+ * Update a watch history entry in-place by sn, preserving its watchedAt timestamp and order.
+ * @param {Array<Object>} history
+ * @param {string|number} sn
+ * @param {Object} patch
+ * @returns {Array<Object>}
+ **/
+function updateWatchHistoryItemInPlace(history, sn, patch) {
+    const list = Array.isArray(history) ? history : [];
+    const targetSn = sn ? String(sn) : '';
+    if (!targetSn) {
+        return list;
+    }
+    let changed = false;
+    const next = list.map((item) => {
+        if (!item || typeof item !== 'object' || String(item.sn) !== targetSn) {
+            return item;
+        }
+        changed = true;
+        return {
+            ...item,
+            ...patch,
+            watchedAt: item.watchedAt ?? patch.watchedAt ?? Date.now()
+        };
+    });
+    return changed ? next : list;
+}
+
+/**
+ * Reconcile pending/unmatched local watch history entries against known Bangumi episode collections.
+ * Entries whose corresponding Bangumi episode is already marked DONE are updated in-place to 'synced'.
+ * @param {Array<Object>} history
+ * @param {{ subject: Object, episodes: Array<{ episode: Object, type: number }>, offset?: number, animeKey?: string, acgSn?: string|null, title?: string, currentSn?: string|null, currentMatchedEpisode?: { episode: Object, type: number }|null }} options
+ * @returns {{ history: Array<Object>, updatedCount: number }}
+ **/
+function reconcileWatchHistoryWithEpisodes(history, {
+    subject,
+    episodes = [],
+    offset = 0,
+    animeKey = '',
+    acgSn = null,
+    title = '',
+    currentSn = null,
+    currentMatchedEpisode = null
+} = {}) {
+    const list = Array.isArray(history) ? history : [];
+    if (!subject?.id || list.length === 0) {
+        return { history: list, updatedCount: 0 };
+    }
+    const subjectId = Number(subject.id);
+    const subjectName = subject.name_cn || subject.name || title || '';
+    const normalizedTitle = normalizeAnimeTitle(title);
+    const normalizedSubjectNames = [subject.name_cn, subject.name].map(normalizeAnimeTitle).filter(Boolean);
+    const targetSn = currentSn ? String(currentSn) : '';
+    let updatedCount = 0;
+
+    const next = list.map((item) => {
+        if (!item || typeof item !== 'object') {
+            return item;
+        }
+        if (item.syncStatus !== 'pending' && item.syncStatus !== 'unmatched') {
+            return item;
+        }
+
+        let matched = null;
+        if (targetSn && String(item.sn) === targetSn && currentMatchedEpisode?.episode?.id) {
+            matched = currentMatchedEpisode;
+        } else {
+            const itemNormTitle = normalizeAnimeTitle(item.title);
+            const belongsToSubject = (
+                (item.bgmSubjectId && Number(item.bgmSubjectId) === subjectId)
+                || (animeKey && item.animeKey && item.animeKey === animeKey)
+                || (acgSn && item.acgSn && String(item.acgSn) === String(acgSn))
+                || (normalizedTitle && itemNormTitle && itemNormTitle === normalizedTitle)
+                || (itemNormTitle && normalizedSubjectNames.includes(itemNormTitle))
+            );
+            if (!belongsToSubject) {
+                return item;
+            }
+            if (item.bgmEpisodeId) {
+                matched = episodes.find((ep) => Number(ep?.episode?.id) === Number(item.bgmEpisodeId)) || null;
+            }
+            if (!matched && item.episodeLabel) {
+                const parsed = parseAnimeTitleAndEpisode(`${item.title || ''} [${item.episodeLabel}]`);
+                matched = matchBangumiEpisode(episodes, parsed, offset);
+            }
+        }
+
+        if (!matched?.episode?.id || matched.type !== BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
+            return item;
+        }
+
+        updatedCount += 1;
+        return {
+            ...item,
+            bgmSubjectId: subjectId,
+            bgmSubjectName: subjectName || item.bgmSubjectName || '',
+            bgmEpisodeId: matched.episode.id,
+            syncStatus: 'synced',
+            lastError: ''
+        };
+    });
+
+    return { history: updatedCount > 0 ? next : list, updatedCount };
+}
+
+/**
  * Derive the toolbar button label, tooltip, and active state from the current sync state.
  * @param {Object} state
  * @returns {{ label: string, title: string, active: boolean }}
@@ -968,6 +1074,13 @@ function getBangumiToolbarButtonState(state) {
         return {
             label: 'BGM: 同步中…',
             title: '正在載入 Bangumi 條目與集數資訊',
+            active: false
+        };
+    }
+    if (state.lastError && !state.subject) {
+        return {
+            label: 'BGM: 連線異常',
+            title: `無法連線 Bangumi API（${state.lastError}），點擊檢查狀態或重試`,
             active: false
         };
     }
@@ -1076,6 +1189,48 @@ function recordBangumiWatchHistory(entry) {
     }, BANGUMI_MAX_HISTORY);
     GM_setValue(BANGUMI_STORAGE_KEYS.WATCH_HISTORY, updated);
     return updated;
+}
+
+function updateBangumiWatchHistoryInPlace(sn, patch) {
+    const latest = getBangumiWatchHistory();
+    const updated = updateWatchHistoryItemInPlace(latest, sn, patch);
+    if (updated !== latest) {
+        GM_setValue(BANGUMI_STORAGE_KEYS.WATCH_HISTORY, updated);
+    }
+    return updated;
+}
+
+function reconcileBangumiWatchHistoryForBundles(bundles, context = {}, matchedEpisode = null) {
+    if (!Array.isArray(bundles) || bundles.length === 0) {
+        return 0;
+    }
+    let current = getBangumiWatchHistory();
+    let totalUpdated = 0;
+    for (const bundle of bundles) {
+        if (!bundle?.subject?.id) {
+            continue;
+        }
+        const isMatchedBundle = matchedEpisode?.episode?.id
+            && (bundle.episodes || []).some((ep) => ep?.episode?.id === matchedEpisode.episode.id);
+        const { history: next, updatedCount } = reconcileWatchHistoryWithEpisodes(current, {
+            subject: bundle.subject,
+            episodes: bundle.episodes || [],
+            offset: bundle.offset ?? bundle.autoOffset ?? 0,
+            animeKey: context.animeKey || '',
+            acgSn: context.acgSn || null,
+            title: context.title || '',
+            currentSn: isMatchedBundle ? (context.sn || null) : null,
+            currentMatchedEpisode: isMatchedBundle ? matchedEpisode : null
+        });
+        if (updatedCount > 0) {
+            current = next;
+            totalUpdated += updatedCount;
+        }
+    }
+    if (totalUpdated > 0) {
+        GM_setValue(BANGUMI_STORAGE_KEYS.WATCH_HISTORY, current);
+    }
+    return totalUpdated;
 }
 
 function buildCollectionPayloadPreservingExisting(existingCollection, nextType) {
@@ -1233,6 +1388,7 @@ function createBangumiSyncController() {
         matchedEpisode: null,
         offset: 0,
         loading: false,
+        lastError: '',
         syncedSns: new Set(),
         syncingSn: null,
         subjectCache: new Map(),
@@ -1302,17 +1458,20 @@ function createBangumiSyncController() {
             state.resolutionMode = 'direct';
             state.matchedEpisode = null;
             state.loading = false;
+            state.lastError = '';
             notify();
             return;
         }
 
         if (!context.sn || !context.title) {
             state.loading = false;
+            state.lastError = '';
             notify();
             return;
         }
 
         state.loading = true;
+        state.lastError = '';
         notify();
 
         try {
@@ -1351,6 +1510,11 @@ function createBangumiSyncController() {
             state.episodes = activeSeason?.episodes ?? [];
             state.offset = result.offset;
             state.matchedEpisode = result.matchedEpisode;
+
+            const bundlesToReconcile = state.seasons.length > 0
+                ? state.seasons
+                : (state.subject ? [{ subject: state.subject, episodes: state.episodes, offset: state.offset }] : []);
+            reconcileBangumiWatchHistoryForBundles(bundlesToReconcile, context, state.matchedEpisode);
         } catch (error) {
             if (version !== state.resolveVersion) {
                 return;
@@ -1359,6 +1523,7 @@ function createBangumiSyncController() {
                 markTokenInvalid();
                 return;
             }
+            state.lastError = error?.message || '無法連線 Bangumi API';
             console.error('Failed to resolve Bangumi episode:', error);
         } finally {
             if (version === state.resolveVersion) {
@@ -1463,6 +1628,7 @@ function createBangumiSyncController() {
 
         if (!subject || !episodeItem?.episode?.id) {
             if (context.sn) {
+                const hasApiError = Boolean(!subject && state.lastError);
                 recordBangumiWatchHistory({
                     sn: context.sn,
                     acgSn: context.acgSn,
@@ -1472,8 +1638,8 @@ function createBangumiSyncController() {
                     bgmSubjectId: subject?.id ?? null,
                     bgmSubjectName: subjectName,
                     bgmEpisodeId: null,
-                    syncStatus: 'unmatched',
-                    lastError: subject ? '找不到對應集數' : '未配對條目'
+                    syncStatus: hasApiError ? 'pending' : 'unmatched',
+                    lastError: hasApiError ? state.lastError : (subject ? '找不到對應集數' : '未配對條目')
                 });
             }
             return false;
@@ -1539,7 +1705,7 @@ function createBangumiSyncController() {
                 await maybeAutoCompleteSubject(seasonBundle, config);
             }
 
-            if (context.sn && state.matchedEpisode?.episode?.id === episodeId) {
+            if (context.sn && (state.matchedEpisode?.episode?.id === episodeId || (!state.matchedEpisode && nextType === BANGUMI_EPISODE_COLLECTION_TYPE.DONE))) {
                 recordBangumiWatchHistory({
                     sn: context.sn,
                     acgSn: context.acgSn,
@@ -1552,6 +1718,17 @@ function createBangumiSyncController() {
                     syncStatus: nextType === BANGUMI_EPISODE_COLLECTION_TYPE.DONE ? 'synced' : 'local',
                     lastError: ''
                 });
+            }
+            if (nextType === BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
+                reconcileBangumiWatchHistoryForBundles(
+                    [{
+                        subject,
+                        episodes: seasonBundle.episodes || [episodeItem],
+                        offset: seasonBundle.autoOffset ?? state.offset
+                    }],
+                    context,
+                    state.matchedEpisode
+                );
             }
 
             notify();
@@ -1594,8 +1771,39 @@ function createBangumiSyncController() {
             && Number(item.episode.sort) <= targetSort
             && item.type !== BANGUMI_EPISODE_COLLECTION_TYPE.DONE
         ));
+        const reconcileUpToHistory = () => {
+            const context = state.context || readCurrentAnimeContext();
+            const subjectName = subject.name_cn || subject.name || context.title;
+            if (context.sn && state.matchedEpisode?.type === BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
+                state.syncedSns.add(context.sn);
+                recordBangumiWatchHistory({
+                    sn: context.sn,
+                    acgSn: context.acgSn,
+                    animeKey: context.animeKey,
+                    title: context.title,
+                    episodeLabel: context.episodeLabel,
+                    bgmSubjectId: state.subject?.id ?? subject.id,
+                    bgmSubjectName: state.subject?.name_cn || state.subject?.name || subjectName,
+                    bgmEpisodeId: state.matchedEpisode.episode.id,
+                    syncStatus: 'synced',
+                    lastError: ''
+                });
+            }
+            reconcileBangumiWatchHistoryForBundles(
+                [{
+                    subject,
+                    episodes: seasonBundle.episodes || [],
+                    offset: seasonBundle.autoOffset ?? state.offset
+                }],
+                context,
+                state.matchedEpisode
+            );
+        };
+
         if (candidates.length === 0) {
+            reconcileUpToHistory();
             showFloatingMessage('截至此集的所有集數都已標記看過', 2000);
+            notify();
             return true;
         }
 
@@ -1612,9 +1820,7 @@ function createBangumiSyncController() {
             candidates.forEach((item) => {
                 item.type = BANGUMI_EPISODE_COLLECTION_TYPE.DONE;
             });
-            if (state.context?.sn && state.matchedEpisode?.type === BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
-                state.syncedSns.add(state.context.sn);
-            }
+            reconcileUpToHistory();
             await maybeAutoCompleteSubject(seasonBundle, config);
             notify();
             return true;
@@ -1888,6 +2094,32 @@ function formatWatchTime(timestamp) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function formatStatusCheckTime(timestamp) {
+    const date = new Date(Number(timestamp || 0));
+    if (Number.isNaN(date.getTime())) {
+        return '';
+    }
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function applyApiStatusElement(el, result) {
+    if (!el) {
+        return;
+    }
+    if (!result) {
+        el.textContent = '';
+        el.className = 'anigamerkit-bgm-status';
+        el.hidden = true;
+        return;
+    }
+    const formatted = formatBangumiApiStatusResult(result);
+    const timeText = formatStatusCheckTime(result.checkedAt);
+    el.hidden = false;
+    el.className = `anigamerkit-bgm-status is-${formatted.level}`;
+    el.textContent = timeText ? `${formatted.summary} · ${timeText}` : formatted.summary;
+}
+
 function formatSyncStatusLabel(status) {
     switch (status) {
         case 'synced':
@@ -1908,25 +2140,112 @@ async function retryPendingWatchHistory() {
         return { retried: 0, succeeded: 0 };
     }
     const history = getBangumiWatchHistory();
-    const pending = history.filter((item) => item.syncStatus === 'pending' && item.bgmSubjectId && item.bgmEpisodeId);
-    if (pending.length === 0) {
-        showFloatingMessage('沒有待重試的紀錄', 2000);
+    const unsynced = history.filter((item) => item.syncStatus === 'pending' || item.syncStatus === 'unmatched');
+    if (unsynced.length === 0) {
+        showFloatingMessage('沒有待同步或未配對的紀錄', 2000);
         return { retried: 0, succeeded: 0 };
     }
 
     let succeeded = 0;
     const userKey = getBangumiUserKey(config.user);
-    for (const item of pending) {
+    const bundleCache = new Map();
+
+    const loadRetryBundle = async (subjectId) => {
+        const id = Number(subjectId);
+        if (bundleCache.has(id)) {
+            return bundleCache.get(id);
+        }
+        const subject = await bangumiGetSubject(id, { token: config.token });
+        const collection = await bangumiGetUserCollection(userKey, id, config.token);
+        const episodes = collection
+            ? await bangumiGetUserEpisodeCollections(id, config.token)
+            : await bangumiGetEpisodes(id, { token: config.token });
+        const bundle = { subject, collection, episodes };
+        bundleCache.set(id, bundle);
+        return bundle;
+    };
+
+    for (const item of unsynced) {
         try {
-            if (config.autoAddCollection) {
-                const col = await bangumiGetUserCollection(userKey, item.bgmSubjectId, config.token);
-                if (!col) {
-                    await bangumiUpsertUserCollection(item.bgmSubjectId, { type: BANGUMI_COLLECTION_TYPE.DOING }, config.token);
+            let targetBundle = null;
+            let targetEpisode = null;
+
+            if (item.bgmSubjectId && item.bgmEpisodeId) {
+                targetBundle = await loadRetryBundle(item.bgmSubjectId);
+                targetEpisode = (targetBundle.episodes || []).find(
+                    (ep) => Number(ep?.episode?.id) === Number(item.bgmEpisodeId)
+                ) || { episode: { id: Number(item.bgmEpisodeId) }, type: BANGUMI_EPISODE_COLLECTION_TYPE.NOT_COLLECTED };
+            } else {
+                const parsed = parseAnimeTitleAndEpisode(
+                    item.episodeLabel ? `${item.title || ''} [${item.episodeLabel}]` : (item.title || '')
+                );
+                const title = parsed.title || item.title || '';
+                const itemContext = {
+                    sn: item.sn || null,
+                    acgSn: item.acgSn || null,
+                    animeKey: item.animeKey || getAnimeKey({ acgSn: item.acgSn, title }),
+                    rawTitle: parsed.rawTitle,
+                    title,
+                    episodeLabel: parsed.episodeLabel || item.episodeLabel || '',
+                    episodeNumber: parsed.episodeNumber,
+                    episodeKind: parsed.episodeKind,
+                    hasSeasonInTitle: hasExplicitSeasonInTitle(title),
+                    aniSeasonEpisodes: []
+                };
+                const resolved = await resolveBangumiSubjectForContext(itemContext, config);
+                if (!resolved.subjectId) {
+                    updateBangumiWatchHistoryInPlace(item.sn, {
+                        syncStatus: 'unmatched',
+                        lastError: '未配對條目'
+                    });
+                    continue;
+                }
+                const result = await resolveBangumiEpisodeWithSeasons(itemContext, resolved, {
+                    loadBundle: loadRetryBundle,
+                    token: config.token
+                });
+                targetBundle = result.activeSeason;
+                targetEpisode = result.matchedEpisode;
+                if (!targetBundle?.subject?.id || !targetEpisode?.episode?.id) {
+                    const resolvedSubject = targetBundle?.subject;
+                    updateBangumiWatchHistoryInPlace(item.sn, {
+                        bgmSubjectId: resolvedSubject?.id ?? resolved.subjectId,
+                        bgmSubjectName: resolvedSubject?.name_cn || resolvedSubject?.name || item.bgmSubjectName || '',
+                        syncStatus: 'unmatched',
+                        lastError: '找不到對應集數'
+                    });
+                    continue;
                 }
             }
-            await bangumiUpdateEpisodeCollection(item.bgmEpisodeId, BANGUMI_EPISODE_COLLECTION_TYPE.DONE, config.token);
-            recordBangumiWatchHistory({
-                ...item,
+
+            const subject = targetBundle.subject;
+            const subjectId = Number(subject.id);
+            const subjectName = subject.name_cn || subject.name || item.bgmSubjectName || item.title || '';
+            const episodeId = targetEpisode.episode.id;
+
+            if (targetEpisode.type !== BANGUMI_EPISODE_COLLECTION_TYPE.DONE) {
+                if (!targetBundle.collection) {
+                    if (!config.autoAddCollection) {
+                        updateBangumiWatchHistoryInPlace(item.sn, {
+                            bgmSubjectId: subjectId,
+                            bgmSubjectName: subjectName,
+                            bgmEpisodeId: episodeId,
+                            syncStatus: 'pending',
+                            lastError: '條目尚未加入 Bangumi 收藏'
+                        });
+                        continue;
+                    }
+                    await bangumiUpsertUserCollection(subjectId, { type: BANGUMI_COLLECTION_TYPE.DOING }, config.token);
+                    targetBundle.collection = { type: BANGUMI_COLLECTION_TYPE.DOING };
+                }
+                await bangumiUpdateEpisodeCollection(episodeId, BANGUMI_EPISODE_COLLECTION_TYPE.DONE, config.token);
+                targetEpisode.type = BANGUMI_EPISODE_COLLECTION_TYPE.DONE;
+            }
+
+            updateBangumiWatchHistoryInPlace(item.sn, {
+                bgmSubjectId: subjectId,
+                bgmSubjectName: subjectName,
+                bgmEpisodeId: episodeId,
                 syncStatus: 'synced',
                 lastError: ''
             });
@@ -1938,16 +2257,15 @@ async function retryPendingWatchHistory() {
                 showFloatingMessage('Bangumi Token 已失效，請重新輸入', 3200);
                 break;
             }
-            recordBangumiWatchHistory({
-                ...item,
+            updateBangumiWatchHistoryInPlace(item.sn, {
                 syncStatus: 'pending',
                 lastError: error.message || '同步失敗'
             });
         }
     }
 
-    showFloatingMessage(`重試完成：成功 ${succeeded} / ${pending.length} 筆`, 2600);
-    return { retried: pending.length, succeeded };
+    showFloatingMessage(`重試完成：成功 ${succeeded} / ${unsynced.length} 筆`, 2600);
+    return { retried: unsynced.length, succeeded };
 }
 
 function renderWatchHistorySection(container, { onUpdated } = {}) {
@@ -1961,14 +2279,17 @@ function renderWatchHistorySection(container, { onUpdated } = {}) {
     retryBtn.type = 'button';
     retryBtn.className = 'anigamerkit-bgm-btn';
     retryBtn.textContent = '重試未同步項目';
+    retryBtn.title = '重新配對並向 Bangumi 核對或同步待重試／未配對的紀錄';
     retryBtn.addEventListener('click', async () => {
         retryBtn.disabled = true;
+        retryBtn.textContent = '同步檢查中…';
         try {
             await retryPendingWatchHistory();
             renderWatchHistorySection(container, { onUpdated });
             onUpdated?.();
         } finally {
             retryBtn.disabled = false;
+            retryBtn.textContent = '重試未同步項目';
         }
     });
 
@@ -2068,6 +2389,9 @@ function openBangumiSettingsDialog(DEFAULT_SETTINGS) {
     dialog.classList.toggle('is-dark', isCookieFlagEnabled(getCookie('ANIME_dark_theme')));
     dialog.addEventListener('close', () => dialog.remove());
     document.body.appendChild(dialog);
+
+    let lastApiStatus = null;
+    let checkingApi = false;
 
     const render = () => {
         const config = getBangumiConfig();
@@ -2171,6 +2495,39 @@ function openBangumiSettingsDialog(DEFAULT_SETTINGS) {
         tokenHelpLink.textContent = '前往取得 Access Token ↗';
         accountActions.appendChild(tokenHelpLink);
 
+        const apiStatusLine = document.createElement('p');
+        applyApiStatusElement(apiStatusLine, lastApiStatus);
+
+        const checkApiBtn = document.createElement('button');
+        checkApiBtn.type = 'button';
+        checkApiBtn.className = 'anigamerkit-bgm-btn is-secondary';
+        checkApiBtn.textContent = checkingApi ? '檢查中…' : '檢查 API 狀態';
+        checkApiBtn.disabled = checkingApi;
+        checkApiBtn.addEventListener('click', async () => {
+            if (checkingApi) {
+                return;
+            }
+            checkingApi = true;
+            checkApiBtn.disabled = true;
+            checkApiBtn.textContent = '檢查中…';
+            try {
+                const candidateToken = tokenInput.value.trim() || (config.tokenInvalid ? '' : config.token);
+                lastApiStatus = await bangumiCheckApiStatus({ token: candidateToken });
+                applyApiStatusElement(apiStatusLine, lastApiStatus);
+                if (lastApiStatus.api?.ok && activeBangumiController) {
+                    const snap = activeBangumiController.getSnapshot();
+                    if (snap.lastError || !snap.subject) {
+                        activeBangumiController.refreshCurrentEpisode({ forceReloadSubject: true });
+                    }
+                }
+            } finally {
+                checkingApi = false;
+                checkApiBtn.disabled = false;
+                checkApiBtn.textContent = '檢查 API 狀態';
+            }
+        });
+        accountActions.appendChild(checkApiBtn);
+
         if (config.token) {
             const logoutBtn = document.createElement('button');
             logoutBtn.type = 'button';
@@ -2186,7 +2543,7 @@ function openBangumiSettingsDialog(DEFAULT_SETTINGS) {
             });
             accountActions.appendChild(logoutBtn);
         }
-        accountBox.appendChild(accountActions);
+        accountBox.append(accountActions, apiStatusLine);
 
         // Sync preferences section
         const prefsBox = document.createElement('div');
@@ -2338,11 +2695,37 @@ function openBangumiEpisodeDialog(controller, DEFAULT_SETTINGS) {
 
     let activeTab = 'episode';
     let unsubscribe = null;
+    let lastApiStatus = null;
+    let checkingApi = false;
     dialog.addEventListener('close', () => {
         unsubscribe?.();
         dialog.remove();
     });
     document.body.appendChild(dialog);
+
+    const runApiStatusCheck = async () => {
+        if (checkingApi) {
+            return;
+        }
+        checkingApi = true;
+        renderDialog(controller.getSnapshot());
+        try {
+            const config = getBangumiConfig();
+            const token = (config.loggedIn && !config.tokenInvalid) ? config.token : '';
+            lastApiStatus = await bangumiCheckApiStatus({ token });
+            if (lastApiStatus.api?.ok) {
+                const snap = controller.getSnapshot();
+                if (snap.lastError || !snap.subject) {
+                    controller.refreshCurrentEpisode({ forceReloadSubject: true });
+                }
+            }
+        } finally {
+            checkingApi = false;
+            if (dialog.open) {
+                renderDialog(controller.getSnapshot());
+            }
+        }
+    };
 
     const renderDialog = (snapshot) => {
         const title = document.createElement('h3');
@@ -2368,6 +2751,9 @@ function openBangumiEpisodeDialog(controller, DEFAULT_SETTINGS) {
             tabs.appendChild(btn);
         });
 
+        const apiStatusEl = document.createElement('p');
+        applyApiStatusElement(apiStatusEl, lastApiStatus);
+
         const body = document.createElement('div');
         body.className = 'anigamerkit-bgm-body';
 
@@ -2387,6 +2773,9 @@ function openBangumiEpisodeDialog(controller, DEFAULT_SETTINGS) {
         const actions = document.createElement('div');
         actions.className = 'anigamerkit-bgm-actions is-space-between';
 
+        const leftActions = document.createElement('div');
+        leftActions.className = 'anigamerkit-bgm-actions-group';
+
         const settingsBtn = document.createElement('button');
         settingsBtn.type = 'button';
         settingsBtn.className = 'anigamerkit-bgm-btn is-secondary';
@@ -2396,14 +2785,24 @@ function openBangumiEpisodeDialog(controller, DEFAULT_SETTINGS) {
             openBangumiSettingsDialog(DEFAULT_SETTINGS);
         });
 
+        const checkApiBtn = document.createElement('button');
+        checkApiBtn.type = 'button';
+        checkApiBtn.className = 'anigamerkit-bgm-btn is-secondary';
+        checkApiBtn.textContent = checkingApi ? '檢查中…' : '檢查 API 狀態';
+        checkApiBtn.title = '即時檢查 Bangumi API 連線狀態（無須重新整理頁面）';
+        checkApiBtn.disabled = checkingApi;
+        checkApiBtn.addEventListener('click', runApiStatusCheck);
+
+        leftActions.append(settingsBtn, checkApiBtn);
+
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'anigamerkit-bgm-btn';
         closeBtn.textContent = '關閉';
         closeBtn.addEventListener('click', () => dialog.close());
 
-        actions.append(settingsBtn, closeBtn);
-        dialog.replaceChildren(title, tabs, body, actions);
+        actions.append(leftActions, closeBtn);
+        dialog.replaceChildren(title, tabs, apiStatusEl, body, actions);
     };
 
     unsubscribe = controller.subscribe((snapshot) => {
@@ -2458,6 +2857,13 @@ function renderEpisodeTab(container, snapshot, controller) {
     const context = snapshot.context || readCurrentAnimeContext();
 
     if (!snapshot.subject) {
+        if (snapshot.lastError) {
+            const errNotice = document.createElement('p');
+            errNotice.className = 'anigamerkit-bgm-status is-error';
+            errNotice.textContent = `無法連線 Bangumi API：${snapshot.lastError}。可點擊下方「檢查 API 狀態」重新檢測，無須重新整理頁面。`;
+            container.appendChild(errNotice);
+            return;
+        }
         const notice = document.createElement('p');
         notice.className = 'anigamerkit-bgm-muted';
         notice.textContent = `尚未配對到 Bangumi 條目（目前作品：${context.title || '未知'}）。請切換到「更換條目」手動搜尋或貼上網址。`;

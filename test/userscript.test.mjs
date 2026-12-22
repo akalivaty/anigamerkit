@@ -1734,3 +1734,286 @@ test('resolveBangumiEpisodeWithSeasons handles split AniGamer seasons (starting 
   assert.equal(resManual.seasons.length, 1);
   assert.equal(relationCalls, 0);
 });
+
+test('bangumiCheckApiStatus classifies healthy, invalid-token, partial, and unreachable states', async () => {
+  const runProbe = async (responder, options = {}) => {
+    const { bangumiCheckApiStatus, formatBangumiApiStatusResult } = await loadFunctions(
+      'bangumi_api.js',
+      ['bangumiCheckApiStatus', 'formatBangumiApiStatusResult'],
+      {
+        GM_xmlhttpRequest(req) {
+          responder(req);
+        }
+      }
+    );
+    const result = await bangumiCheckApiStatus(options);
+    return { result, formatted: formatBangumiApiStatusResult(result) };
+  };
+
+  // Anonymous: JSON 401 from both uncached /me endpoints means both servers are healthy
+  const anon = await runProbe((req) => {
+    req.onload({ status: 401, responseText: JSON.stringify({ title: 'Unauthorized' }) });
+  });
+  assert.equal(anon.result.ok, true);
+  assert.equal(anon.result.partial, false);
+  assert.equal(anon.result.tokenInvalid, false);
+  assert.equal(anon.result.api.authState, 'anonymous');
+  assert.equal(anon.result.commentsApi.authState, 'anonymous');
+  assert.equal(anon.formatted.level, 'ok');
+  assert.match(anon.formatted.summary, /Bangumi API 正常/);
+
+  // Authenticated with valid token: HTTP 200 on both
+  const authed = await runProbe((req) => {
+    assert.equal(req.headers.Authorization, 'Bearer secret-token');
+    req.onload({ status: 200, responseText: JSON.stringify({ id: 1 }) });
+  }, { token: 'secret-token' });
+  assert.equal(authed.result.ok, true);
+  assert.equal(authed.result.tokenInvalid, false);
+  assert.equal(authed.result.api.authState, 'valid');
+  assert.equal(authed.formatted.level, 'ok');
+
+  // Authenticated with expired token: HTTP 401 JSON -> API reachable, token invalid
+  const expired = await runProbe((req) => {
+    req.onload({ status: 401, responseText: JSON.stringify({ title: 'Unauthorized' }) });
+  }, { token: 'bad-token' });
+  assert.equal(expired.result.ok, true);
+  assert.equal(expired.result.tokenInvalid, true);
+  assert.equal(expired.formatted.level, 'warn');
+  assert.match(expired.formatted.summary, /Token 無效/);
+
+  // Partial outage: api.bgm.tv healthy, next.bgm.tv timed out
+  const partial = await runProbe((req) => {
+    if (req.url.startsWith('https://api.bgm.tv')) {
+      req.onload({ status: 401, responseText: JSON.stringify({ title: 'Unauthorized' }) });
+    } else {
+      req.ontimeout();
+    }
+  });
+  assert.equal(partial.result.ok, false);
+  assert.equal(partial.result.partial, true);
+  assert.equal(partial.result.api.ok, true);
+  assert.equal(partial.result.commentsApi.ok, false);
+  assert.equal(partial.formatted.level, 'warn');
+  assert.match(partial.formatted.summary, /部分異常/);
+  assert.match(partial.formatted.details, /next\.bgm\.tv 請求逾時/);
+
+  // Full outage: network error + non-JSON HTML 401 (e.g. proxy/captive portal)
+  const down = await runProbe((req) => {
+    if (req.url.startsWith('https://api.bgm.tv')) {
+      req.onerror();
+    } else {
+      req.onload({ status: 401, responseText: '<html>Proxy Auth Required</html>' });
+    }
+  });
+  assert.equal(down.result.ok, false);
+  assert.equal(down.result.partial, false);
+  assert.equal(down.formatted.level, 'error');
+  assert.match(down.formatted.summary, /無法連線 Bangumi API/);
+});
+
+test('getBangumiToolbarButtonState surfaces API connection error instead of unmatched', async () => {
+  const { getBangumiToolbarButtonState } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['getBangumiToolbarButtonState']
+  );
+
+  const errState = getBangumiToolbarButtonState({
+    loggedIn: true,
+    tokenInvalid: false,
+    loading: false,
+    subject: null,
+    lastError: '網路連線失敗'
+  });
+  assert.equal(errState.label, 'BGM: 連線異常');
+  assert.match(errState.title, /網路連線失敗/);
+  assert.equal(errState.active, false);
+});
+
+test('reconcileWatchHistoryWithEpisodes updates unmatched and pending entries in-place when episodes are DONE', async () => {
+  const { reconcileWatchHistoryWithEpisodes } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['reconcileWatchHistoryWithEpisodes']
+  );
+
+  const initialHistory = [
+    {
+      sn: '101',
+      acgSn: '5001',
+      animeKey: 'acg:5001',
+      title: 'FX 戰士久留美',
+      episodeLabel: '12',
+      watchedAt: 1700000001000,
+      bgmSubjectId: null,
+      bgmSubjectName: 'FX 戰士久留美',
+      bgmEpisodeId: null,
+      syncStatus: 'unmatched',
+      lastError: '未配對條目'
+    },
+    {
+      sn: '102',
+      acgSn: '5001',
+      animeKey: 'acg:5001',
+      title: 'FX 戰士久留美',
+      episodeLabel: '11',
+      watchedAt: 1700000000000,
+      bgmSubjectId: 622288,
+      bgmSubjectName: 'FX战士久留美',
+      bgmEpisodeId: 9011,
+      syncStatus: 'pending',
+      lastError: '網路連線失敗'
+    },
+    {
+      sn: '103',
+      acgSn: '9999',
+      animeKey: 'acg:9999',
+      title: '其他作品',
+      episodeLabel: '1',
+      watchedAt: 1699999999000,
+      bgmSubjectId: null,
+      bgmSubjectName: '其他作品',
+      bgmEpisodeId: null,
+      syncStatus: 'unmatched',
+      lastError: '未配對條目'
+    }
+  ];
+
+  const { history, updatedCount } = reconcileWatchHistoryWithEpisodes(initialHistory, {
+    subject: { id: 622288, name: 'FX戦士くるみちゃん', name_cn: 'FX战士久留美' },
+    episodes: [
+      { episode: { id: 9011, type: 0, sort: 11, ep: 11 }, type: 0 }, // NOT_COLLECTED
+      { episode: { id: 9012, type: 0, sort: 12, ep: 12 }, type: 2 }  // DONE
+    ],
+    animeKey: 'acg:5001',
+    acgSn: '5001',
+    title: 'FX 戰士久留美'
+  });
+
+  assert.equal(updatedCount, 1);
+  assert.equal(history[0].sn, '101');
+  assert.equal(history[0].watchedAt, 1700000001000);
+  assert.equal(history[0].syncStatus, 'synced');
+  assert.equal(history[0].bgmSubjectId, 622288);
+  assert.equal(history[0].bgmSubjectName, 'FX战士久留美');
+  assert.equal(history[0].bgmEpisodeId, 9012);
+  assert.equal(history[0].lastError, '');
+
+  // Still not DONE on Bangumi -> stays pending
+  assert.equal(history[1].syncStatus, 'pending');
+  // Unrelated anime -> untouched
+  assert.equal(history[2].syncStatus, 'unmatched');
+});
+
+test('retryPendingWatchHistory resolves unmatched entries and reconciles manually-synced episodes without redundant writes', async () => {
+  const store = new Map([
+    ['bangumiToken', 'valid-token'],
+    ['bangumiUser', { id: 1, username: 'tester', nickname: 'Tester' }],
+    ['bangumiTokenInvalid', false],
+    ['bangumiAutoAddCollection', true],
+    ['bangumiSubjectMappings', {}],
+    ['bangumiDataIndex', { version: 2, byGamerId: {}, byGamerIds: {}, byTitle: {}, itemCount: 1, gamerCount: 0, fetchedAt: Date.now() }],
+    ['bangumiWatchHistory', [
+      {
+        sn: '201',
+        acgSn: null,
+        animeKey: 'title:fx戰士久留美',
+        title: 'FX 戰士久留美',
+        episodeLabel: '12',
+        watchedAt: 1700000002000,
+        bgmSubjectId: null,
+        bgmSubjectName: 'FX 戰士久留美',
+        bgmEpisodeId: null,
+        syncStatus: 'unmatched',
+        lastError: '未配對條目'
+      },
+      {
+        sn: '202',
+        acgSn: null,
+        animeKey: 'title:世界最強的魔女就此開始',
+        title: '世界最強的魔女，就此開始',
+        episodeLabel: '11',
+        watchedAt: 1700000001000,
+        bgmSubjectId: null,
+        bgmSubjectName: '世界最強的魔女，就此開始',
+        bgmEpisodeId: null,
+        syncStatus: 'unmatched',
+        lastError: '未配對條目'
+      }
+    ]]
+  ]);
+
+  const putRequests = [];
+  const toasts = [];
+
+  const { retryPendingWatchHistory, getBangumiWatchHistory } = await loadCombinedFunctions(
+    ['bangumi_api.js', 'bangumi_sync.js'],
+    ['retryPendingWatchHistory', 'getBangumiWatchHistory'],
+    {
+      GM_getValue: (k, d) => (store.has(k) ? store.get(k) : d),
+      GM_setValue: (k, v) => { store.set(k, v); },
+      showFloatingMessage: (msg) => { toasts.push(msg); },
+      window: { dispatchEvent() {} },
+      GM_xmlhttpRequest(req) {
+        if (req.url.includes('/v0/search/subjects')) {
+          const body = JSON.parse(req.data);
+          if (body.keyword.includes('久留美')) {
+            req.onload({ status: 200, responseText: JSON.stringify({ data: [{ id: 622288, name: 'FX戦士くるみちゃん', name_cn: 'FX战士久留美' }] }) });
+          } else {
+            req.onload({ status: 200, responseText: JSON.stringify({ data: [{ id: 646154, name: '世界最強の魔女、始めました', name_cn: '世界最强的魔女，就此开始' }] }) });
+          }
+          return;
+        }
+        if (req.url.endsWith('/v0/subjects/622288')) {
+          req.onload({ status: 200, responseText: JSON.stringify({ id: 622288, name: 'FX戦士くるみちゃん', name_cn: 'FX战士久留美', eps: 12 }) });
+          return;
+        }
+        if (req.url.endsWith('/v0/subjects/646154')) {
+          req.onload({ status: 200, responseText: JSON.stringify({ id: 646154, name: '世界最強の魔女、始めました', name_cn: '世界最强的魔女，就此开始', eps: 12 }) });
+          return;
+        }
+        if (req.url.includes('/collections/622288/episodes')) {
+          // Already marked DONE manually on Bangumi
+          req.onload({ status: 200, responseText: JSON.stringify({ total: 1, data: [{ episode: { id: 812, type: 0, sort: 12, ep: 12 }, type: 2 }] }) });
+          return;
+        }
+        if (req.url.includes('/collections/646154/episodes')) {
+          // Not yet marked DONE on Bangumi -> should be synced via PUT
+          req.onload({ status: 200, responseText: JSON.stringify({ total: 1, data: [{ episode: { id: 911, type: 0, sort: 11, ep: 11 }, type: 0 }] }) });
+          return;
+        }
+        if (req.url.includes('/v0/users/tester/collections/')) {
+          req.onload({ status: 200, responseText: JSON.stringify({ type: 3 }) });
+          return;
+        }
+        if (req.method === 'PUT' && req.url.includes('/collections/-/episodes/')) {
+          putRequests.push(req.url);
+          req.onload({ status: 204, responseText: '' });
+          return;
+        }
+        req.onload({ status: 404, responseText: '{}' });
+      }
+    }
+  );
+
+  const res = await retryPendingWatchHistory();
+  assert.deepEqual({ ...res }, { retried: 2, succeeded: 2 });
+  // Only ep 911 needed a PUT; ep 812 was already DONE so no redundant write
+  assert.equal(putRequests.length, 1);
+  assert.match(putRequests[0], /\/episodes\/911$/);
+
+  const updated = getBangumiWatchHistory();
+  assert.equal(updated[0].sn, '201');
+  assert.equal(updated[0].watchedAt, 1700000002000);
+  assert.equal(updated[0].syncStatus, 'synced');
+  assert.equal(updated[0].bgmSubjectId, 622288);
+  assert.equal(updated[0].bgmSubjectName, 'FX战士久留美');
+  assert.equal(updated[0].bgmEpisodeId, 812);
+  assert.equal(updated[0].lastError, '');
+
+  assert.equal(updated[1].sn, '202');
+  assert.equal(updated[1].watchedAt, 1700000001000);
+  assert.equal(updated[1].syncStatus, 'synced');
+  assert.equal(updated[1].bgmSubjectId, 646154);
+  assert.equal(updated[1].bgmEpisodeId, 911);
+  assert.equal(updated[1].lastError, '');
+  assert.ok(toasts.some((m) => m.includes('2 / 2')));
+});

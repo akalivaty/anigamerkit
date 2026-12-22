@@ -788,6 +788,11 @@ function injectStyles() {
             font-weight: bold;
         }
 
+        .anigamerkit-bgm-status.is-warn {
+            color: rgb(210, 145, 0);
+            font-weight: bold;
+        }
+
         .anigamerkit-bgm-status.is-error {
             color: rgb(220, 53, 69);
             font-weight: bold;
@@ -988,9 +993,16 @@ function injectStyles() {
 
         .anigamerkit-bgm-actions {
             display: flex;
+            flex-wrap: wrap;
             justify-content: flex-end;
             gap: 8px;
             margin-top: 12px;
+        }
+
+        .anigamerkit-bgm-actions-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
         }
 
         .anigamerkit-comments-layout {
@@ -1130,6 +1142,51 @@ function injectStyles() {
             gap: 8px;
             padding: 10px 16px;
             border-bottom: 1px solid var(--seperator-transparent, rgba(128, 128, 128, 0.2));
+        }
+
+        .anigamerkit-bgm-comments-api-status {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 7px 16px;
+            font-size: 12px;
+            border-bottom: 1px solid var(--seperator-transparent, rgba(128, 128, 128, 0.2));
+        }
+
+        .anigamerkit-bgm-comments-api-status.is-ok {
+            background-color: rgba(40, 167, 69, 0.1);
+            color: rgb(40, 167, 69);
+        }
+
+        .anigamerkit-bgm-comments-api-status.is-warn {
+            background-color: rgba(255, 193, 7, 0.14);
+            color: rgb(185, 125, 0);
+        }
+
+        .anigamerkit-bgm-comments-panel.is-dark .anigamerkit-bgm-comments-api-status.is-warn {
+            color: rgb(245, 194, 66);
+        }
+
+        .anigamerkit-bgm-comments-api-status.is-error {
+            background-color: rgba(220, 53, 69, 0.12);
+            color: rgb(220, 53, 69);
+        }
+
+        .anigamerkit-bgm-comments-api-dismiss {
+            flex-shrink: 0;
+            padding: 0 4px;
+            border: none;
+            background: transparent;
+            color: inherit;
+            font-size: 15px;
+            line-height: 1;
+            cursor: pointer;
+            opacity: 0.75;
+        }
+
+        .anigamerkit-bgm-comments-api-dismiss:hover {
+            opacity: 1;
         }
 
         .anigamerkit-bgm-comments-count {

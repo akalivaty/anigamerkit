@@ -570,6 +570,8 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
         loading: false,
         commentsLoading: false,
         errorMessage: '',
+        apiStatus: null,
+        checkingApiStatus: false,
         showMatchEditor: false,
         subjectCache: new Map(),
         pendingReactions: new Set(),
@@ -742,6 +744,30 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
             state.errorMessage = error.message || '無法取得 Bangumi 條目資訊';
             render();
         }
+    }
+
+    async function checkApiStatus() {
+        if (state.checkingApiStatus) {
+            return;
+        }
+        state.checkingApiStatus = true;
+        render();
+        try {
+            const result = await bangumiCheckApiStatus({ token: getAuthToken() });
+            state.apiStatus = result;
+            state.checkingApiStatus = false;
+            if (result.ok && (state.errorMessage || !state.subject)) {
+                if (state.selectedEpisodeId && state.subject) {
+                    await loadCommentsForEpisode(state.selectedEpisodeId, ++state.loadVersion);
+                } else {
+                    await refresh({ forceReloadSubject: true });
+                }
+                return;
+            }
+        } finally {
+            state.checkingApiStatus = false;
+        }
+        render();
     }
 
     async function handleReactionToggle(comment, value, reactionContainer) {
@@ -1339,6 +1365,15 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
         });
         headingActions.appendChild(refreshBtn);
 
+        const apiStatusBtn = document.createElement('button');
+        apiStatusBtn.type = 'button';
+        apiStatusBtn.className = 'anigamerkit-bgm-comments-action';
+        apiStatusBtn.textContent = state.checkingApiStatus ? '檢查中…' : '檢查 API';
+        apiStatusBtn.title = '即時檢查 Bangumi API 連線狀態（無須重新整理頁面）';
+        apiStatusBtn.disabled = state.checkingApiStatus;
+        apiStatusBtn.addEventListener('click', () => checkApiStatus());
+        headingActions.appendChild(apiStatusBtn);
+
         const matchBtn = document.createElement('button');
         matchBtn.type = 'button';
         matchBtn.className = 'anigamerkit-bgm-comments-action';
@@ -1476,6 +1511,31 @@ function createBangumiCommentsController(panel, DEFAULT_SETTINGS) {
 
         subBar.append(countEl, controls);
         card.appendChild(subBar);
+
+        if (state.apiStatus) {
+            const formatted = formatBangumiApiStatusResult(state.apiStatus);
+            const timeText = typeof formatStatusCheckTime === 'function'
+                ? formatStatusCheckTime(state.apiStatus.checkedAt)
+                : '';
+            const statusBar = document.createElement('div');
+            statusBar.className = `anigamerkit-bgm-comments-api-status is-${formatted.level}`;
+
+            const statusText = document.createElement('span');
+            statusText.textContent = timeText ? `${formatted.summary} · ${timeText}` : formatted.summary;
+
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'anigamerkit-bgm-comments-api-dismiss';
+            dismissBtn.setAttribute('aria-label', '關閉 API 狀態提示');
+            dismissBtn.textContent = '×';
+            dismissBtn.addEventListener('click', () => {
+                state.apiStatus = null;
+                render();
+            });
+
+            statusBar.append(statusText, dismissBtn);
+            card.appendChild(statusBar);
+        }
 
         if (state.showMatchEditor) {
             card.appendChild(createMatchEditor());

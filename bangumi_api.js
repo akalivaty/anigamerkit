@@ -8,6 +8,7 @@ const BANGUMI_DATA_URLS = [
     'https://unpkg.com/bangumi-data@0.3/dist/data.json'
 ];
 const BANGUMI_REQUEST_TIMEOUT = 15000;
+const BANGUMI_STATUS_TIMEOUT = 8000;
 const BANGUMI_DATA_TIMEOUT = 30000;
 const BANGUMI_DATA_TTL_MS = 24 * 60 * 60 * 1000;
 const BANGUMI_DATA_CACHE_KEY = 'bangumiDataIndex';
@@ -214,6 +215,121 @@ function bangumiRequest(path, { method = 'GET', token = '', body = null, timeout
 async function bangumiGetMe(token) {
     const { data } = await bangumiRequest('/v0/me', { token });
     return data;
+}
+
+/**
+ * Probe a single Bangumi API endpoint using a lightweight uncached route to verify origin reachability.
+ * A 401 JSON response from /v0/me or /p1/me confirms the API server is reachable.
+ * @param {string} name
+ * @param {string} path
+ * @param {{ token?: string, timeout?: number }} [options]
+ * @returns {Promise<{ name: string, ok: boolean, status: number, code: string, authState: string, latencyMs: number, message: string }>}
+ **/
+async function probeBangumiEndpoint(name, path, { token = '', timeout = BANGUMI_STATUS_TIMEOUT } = {}) {
+    const trimmedToken = String(token ?? '').trim();
+    const startedAt = Date.now();
+    try {
+        const { status } = await bangumiRequest(path, { token: trimmedToken, timeout });
+        return {
+            name,
+            ok: true,
+            status,
+            code: 'OK',
+            authState: trimmedToken ? 'valid' : 'anonymous',
+            latencyMs: Math.max(0, Date.now() - startedAt),
+            message: '正常'
+        };
+    } catch (error) {
+        const latencyMs = Math.max(0, Date.now() - startedAt);
+        const status = error instanceof BangumiApiError ? error.status : 0;
+        const code = error instanceof BangumiApiError ? error.code : 'UNKNOWN';
+        const data = error instanceof BangumiApiError ? error.data : null;
+        if (status === 401 && typeof data !== 'string') {
+            return {
+                name,
+                ok: true,
+                status,
+                code: trimmedToken ? 'UNAUTHORIZED' : 'OK',
+                authState: trimmedToken ? 'invalid' : 'anonymous',
+                latencyMs,
+                message: trimmedToken ? '連線正常（Token 無效）' : '正常'
+            };
+        }
+        return {
+            name,
+            ok: false,
+            status,
+            code,
+            authState: trimmedToken ? 'unknown' : 'anonymous',
+            latencyMs,
+            message: error?.message || '連線失敗'
+        };
+    }
+}
+
+/**
+ * Check live availability and latency of both Bangumi APIs (api.bgm.tv and next.bgm.tv).
+ * @param {{ token?: string, timeout?: number }} [options]
+ * @returns {Promise<{ ok: boolean, partial: boolean, tokenInvalid: boolean, checkedAt: number, endpoints: Array<Object>, api: Object, commentsApi: Object }>}
+ **/
+async function bangumiCheckApiStatus({ token = '', timeout = BANGUMI_STATUS_TIMEOUT } = {}) {
+    const [api, commentsApi] = await Promise.all([
+        probeBangumiEndpoint('api.bgm.tv', '/v0/me', { token, timeout }),
+        probeBangumiEndpoint('next.bgm.tv', `${BANGUMI_PRIVATE_API_BASE}/p1/me`, { token, timeout })
+    ]);
+    const endpoints = [api, commentsApi];
+    const ok = api.ok && commentsApi.ok;
+    const partial = !ok && (api.ok || commentsApi.ok);
+    const tokenInvalid = endpoints.some((ep) => ep.authState === 'invalid');
+    return {
+        ok,
+        partial,
+        tokenInvalid,
+        checkedAt: Date.now(),
+        endpoints,
+        api,
+        commentsApi
+    };
+}
+
+/**
+ * Format a bangumiCheckApiStatus result into a concise status summary and severity level.
+ * @param {Object} result
+ * @returns {{ level: 'ok'|'warn'|'error', summary: string, details: string }}
+ **/
+function formatBangumiApiStatusResult(result) {
+    if (!result || !Array.isArray(result.endpoints)) {
+        return { level: 'error', summary: 'Bangumi API 狀態未知', details: '' };
+    }
+    const details = result.endpoints
+        .map((ep) => (ep.ok ? `${ep.name} ${ep.latencyMs}ms` : `${ep.name} ${ep.message}`))
+        .join(' · ');
+    if (result.ok && result.tokenInvalid) {
+        return {
+            level: 'warn',
+            summary: `Bangumi API 正常，但 Token 無效（${details}）`,
+            details
+        };
+    }
+    if (result.ok) {
+        return {
+            level: 'ok',
+            summary: `Bangumi API 正常（${details}）`,
+            details
+        };
+    }
+    if (result.partial) {
+        return {
+            level: 'warn',
+            summary: `Bangumi API 部分異常（${details}）`,
+            details
+        };
+    }
+    return {
+        level: 'error',
+        summary: `無法連線 Bangumi API（${details}）`,
+        details
+    };
 }
 
 async function bangumiSearchSubjects(keyword, { token = '', limit = 10 } = {}) {
